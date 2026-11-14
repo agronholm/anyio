@@ -1921,8 +1921,6 @@ class TestUNIXStream:
                     await wait_all_tasks_blocked()
                     loop.call_soon(ready_and_cancelled)
 
-                await wait_all_tasks_blocked()
-
     async def test_cannot_connect(self, socket_path: Path) -> None:
         if str(socket_path).startswith("\0"):
             with pytest.raises(ConnectionRefusedError):
@@ -2163,8 +2161,6 @@ class TestUNIXListener:
                     tg.start_soon(accept)
                     await wait_all_tasks_blocked()
                     loop.call_soon(connect_and_cancel)
-
-                await wait_all_tasks_blocked()
 
     async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
         self, socket_path: Path
