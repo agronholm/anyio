@@ -26,6 +26,43 @@ AnyIO is a high-level asynchronous concurrency and networking library for Python
 - Only partial fragments (e.g. code that uses `await` outside a function or references undefined placeholder names) may stay inline.
 - When a snippet intentionally violates a lint rule or type check, disable it in `pyproject.toml` (per-file ignores / Zuban overrides) rather than with inline `noqa` or `type: ignore` comments, which would show up in the rendered docs.
 
+## Writing Tests
+
+Maintainers must review and maintain every line of test code you add, so overly broad or elaborate tests are a common reason for PRs being rejected. Test the public behavior your PR adds or changes, and nothing else.
+
+### General rules
+
+- Add tests next to the existing tests for the same feature (usually in the relevant test class), and reuse existing fixtures and helpers instead of creating new ones.
+- Do not parametrize over backends: the anyio pytest plugin already runs every test against all backends. Only use `pytest.mark.parametrize` when the behavior genuinely differs per parameter.
+- Test through the public API. Do not mock or monkeypatch anyio internals unless the behavior cannot be triggered otherwise.
+- Do not use `sleep()` to coordinate timing; use events or other synchronization primitives.
+- Do not add helper classes, factories, or abstractions for use in a single test.
+- Do not re-test behavior of the standard library, third-party libraries or existing anyio features that are already covered elsewhere.
+
+### Bug fixes
+
+- Write the **smallest test that fails without the fix and passes with it**. This is usually a single test function, comparable in size to the fix itself.
+- Do not add tests for adjacent edge cases or unrelated existing behavior.
+- Before submitting, **revert your fix and confirm the new test fails**, then restore the fix. Remove any test or assertion that still passes without the fix.
+- Example: `test_start_started_twice` in `tests/test_from_thread.py` (https://github.com/agronholm/anyio/pull/1519).
+
+### New features
+
+- Write **one test per documented behavior**: each new parameter, each documented exception and each documented guarantee (e.g. "safe to call from other threads") gets a test. Behavior that is not documented does not need a test.
+- Do not test combinations of parameters unless their interaction is itself documented behavior.
+- Before submitting, check each test: if no plausible change to your implementation would make it fail, remove it; if two tests would fail from the same change, merge or remove one.
+- Example: `TestTryRunSyncSoon` in `tests/test_lowlevel.py` (https://github.com/agronholm/anyio/pull/1493), where each test maps to one guarantee stated in the method's docstring.
+
+## Before Opening a Pull Request
+
+Only open a pull request for a problem that real users can plausibly run into. Pull requests that "fix" problems found purely by reading code, with no practical impact, waste maintainer time and will be closed.
+
+- Behavior that only occurs when an API is called in a way that violates its type annotations or its documentation is **not a bug**. Before opening a PR, run your reproducer through `zuban check`; if it reports a type error at the call into anyio, do not open the PR.
+- An inconsistency between two similar code paths is not a bug by itself. The difference is often deliberate (e.g. one compares values returned by `getaddrinfo()`, the other compares a typed parameter). Work out why the code differs before assuming one side is wrong.
+- The PR description must explain the practical situation in which a user would encounter the problem. If you cannot describe one, do not open the PR.
+- If you are unsure whether something is a bug or whether a change is wanted, open an issue instead of a PR.
+- Do not open PRs for purely stylistic changes, speculative hardening, or "consistency" refactors unless a maintainer has asked for them in an issue.
+
 ## Pull Request Guidelines
 
 Important: Before making a pull request, check if anyone else has already made a PR that fixes the same issue or implements the same feature.
@@ -44,7 +81,7 @@ A properly filled-out PR contains:
 ### 2. Checklist
 
 Complete the checklist where applicable:
-- **Tests** — Add or update tests in `tests/` that would fail without the patch.
+- **Tests** — Add or update tests in `tests/` that would fail without the patch, following the [Writing Tests](#writing-tests) guidelines.
 - **Documentation** — Update docs in `docs/` if behavior changes or new features are introduced.
 - **Changelog** — Add a news fragment in `changelog.d/` (see below).
 
