@@ -1,0 +1,1 @@
+Fixed ``FileReadStream.receive()`` raising ``EndOfStream`` instead of waiting when reading from a non-blocking binary file returns ``None``
