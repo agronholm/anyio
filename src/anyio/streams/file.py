@@ -20,6 +20,7 @@ from .. import (
     TypedAttributeSet,
     to_thread,
     typed_attribute,
+    wait_readable,
 )
 from ..abc import ByteReceiveStream, ByteSendStream
 from ..lowlevel import checkpoint_if_cancelled
@@ -88,16 +89,18 @@ class FileReadStream(_BaseFileStream, ByteReceiveStream):
             raise ValueError("max_bytes must be a positive integer")
 
         try:
-            data = await to_thread.run_sync(self._file.read, max_bytes)
-        except ValueError:
-            raise ClosedResourceError from None
+            while True:
+                data = await to_thread.run_sync(self._file.read, max_bytes)
+                if data is None:
+                    await wait_readable(self._file)
+                elif data:
+                    return data
+                else:
+                    raise EndOfStream
         except OSError as exc:
             raise BrokenResourceError from exc
-
-        if data:
-            return data
-        else:
-            raise EndOfStream
+        except ValueError:
+            raise ClosedResourceError from None
 
     async def seek(self, position: int, whence: int = SEEK_SET) -> int:
         """

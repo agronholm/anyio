@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from io import FileIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -7,7 +9,15 @@ import pytest
 from _pytest.fixtures import SubRequest
 from _pytest.tmpdir import TempPathFactory
 
-from anyio import CancelScope, ClosedResourceError, EndOfStream, get_cancelled_exc_class
+from anyio import (
+    CancelScope,
+    ClosedResourceError,
+    EndOfStream,
+    Event,
+    create_task_group,
+    from_thread,
+    get_cancelled_exc_class,
+)
 from anyio.streams.file import FileReadStream, FileStreamAttribute, FileWriteStream
 
 if TYPE_CHECKING:
@@ -40,6 +50,40 @@ class TestFileReadStream:
         with file_path.open("rb") as file:
             async with FileReadStream(file) as stream:
                 await self._run_filestream_test(stream)
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires mkfifo")
+    async def test_read_nonblocking_fifo(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        read_attempted = Event()
+        with FileIO(
+            fifo, opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK)
+        ) as reader:
+            read = reader.read
+
+            def read_and_signal(size: int) -> bytes | None:
+                data = read(size)
+                if data is None:
+                    from_thread.run_sync(read_attempted.set)
+
+                return data
+
+            monkeypatch.setattr(reader, "read", read_and_signal)
+            async with FileReadStream(reader) as stream:
+
+                async def receive() -> None:
+                    assert await stream.receive() == b"Hello"
+
+                with FileIO(fifo, "wb") as writer:
+                    async with create_task_group() as tg:
+                        tg.start_soon(receive)
+                        await read_attempted.wait()
+                        writer.write(b"Hello")
+
+                with pytest.raises(EndOfStream):
+                    await stream.receive()
 
     async def test_read_after_close(self, file_path: Path) -> None:
         async with await FileReadStream.from_path(file_path) as stream:
