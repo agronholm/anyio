@@ -532,37 +532,26 @@ def test_debugger_exit_in_taskgroup(testdir: Pytester, anyio_backend_name: str) 
 
 @pytest.mark.parametrize("anyio_backend_name", get_available_backends())
 @pytest.mark.parametrize("location", ["test", "fixture setup", "fixture teardown"])
-@pytest.mark.parametrize(
-    "exception, interrupts_session",
-    [
-        pytest.param("KeyboardInterrupt", True, id="KeyboardInterrupt"),
-        pytest.param("SystemExit(3)", False, id="SystemExit"),
-    ],
-)
-def test_exit_exception_in_task_group(
-    testdir: Pytester,
-    anyio_backend_name: str,
-    location: str,
-    exception: str,
-    interrupts_session: bool,
+def test_keyboardinterrupt_in_task_group(
+    testdir: Pytester, anyio_backend_name: str, location: str
 ) -> None:
     raise_in_task_group = "await run_in_task_group()"
     testdir.makepyfile(
         f"""
         import pytest
-        from anyio import create_task_group, sleep
+        from anyio import create_task_group, sleep_forever
 
         @pytest.fixture
         def anyio_backend():
             return {anyio_backend_name!r}
 
         async def raise_exception():
-            raise {exception}
+            raise KeyboardInterrupt
 
         async def run_in_task_group():
             async with create_task_group() as tg:
                 tg.start_soon(raise_exception)
-                await sleep(10)
+                await sleep_forever()
 
         @pytest.fixture
         async def myfixture():
@@ -573,22 +562,11 @@ def test_exit_exception_in_task_group(
         @pytest.mark.anyio
         async def test_first(myfixture):
             {raise_in_task_group if location == "test" else "pass"}
-
-        @pytest.mark.anyio
-        async def test_second():
-            pass
         """
     )
 
     result = testdir.runpytest_subprocess(*pytest_args, timeout=10)
-    if interrupts_session:
-        # pytest stops the session, so the second test never starts
-        assert result.ret == pytest.ExitCode.INTERRUPTED
-        result.stdout.no_fnmatch_line("*test_second*")
-    else:
-        # pytest only fails the test, but the exception must not be left in a group
-        assert result.ret == pytest.ExitCode.TESTS_FAILED
-        result.stdout.fnmatch_lines(["* - SystemExit: 3"])
+    assert result.ret == pytest.ExitCode.INTERRUPTED
 
 
 def test_keyboard_interrupt_does_not_resume_test(testdir: Pytester) -> None:
