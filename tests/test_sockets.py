@@ -1411,11 +1411,9 @@ class TestTCPListener:
 @pytest.mark.skipif(
     sys.platform == "win32", reason="UNIX sockets are not available on Windows"
 )
-async def test_cancelled_wait_after_socket_is_ready(anyio_backend_name: str) -> None:
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_cancelled_wait_after_socket_is_ready() -> None:
     """A cancelled socket wait must not leave a queued callback behind."""
-    if anyio_backend_name != "asyncio":
-        pytest.skip("asyncio-specific race")
-
     import asyncio
 
     loop = asyncio.get_running_loop()
