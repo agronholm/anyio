@@ -1411,6 +1411,7 @@ class _RawSocketMixin:
             del self._receive_future
             loop.remove_reader(self.__raw_socket)
 
+        f: asyncio.Future[None]
         f = self._receive_future = asyncio.Future()
         loop.add_reader(self.__raw_socket, f.set_result, None)
         f.add_done_callback(callback)
@@ -1421,6 +1422,7 @@ class _RawSocketMixin:
             del self._send_future
             loop.remove_writer(self.__raw_socket)
 
+        f: asyncio.Future[None]
         f = self._send_future = asyncio.Future()
         loop.add_writer(self.__raw_socket, f.set_result, None)
         f.add_done_callback(callback)
@@ -1524,7 +1526,9 @@ class UNIXSocketStream(_RawSocketMixin, abc.UNIXSocketStream):
 
         return message, list(fds)
 
-    async def send_fds(self, message: bytes, fds: Collection[int | IOBase]) -> None:
+    async def send_fds(
+        self, message: bytes, fds: Collection[int | IOBase | socket.socket]
+    ) -> None:
         if not message:
             raise ValueError("message must not be empty")
         if not fds:
@@ -1535,7 +1539,7 @@ class UNIXSocketStream(_RawSocketMixin, abc.UNIXSocketStream):
         for fd in fds:
             if isinstance(fd, int):
                 filenos.append(fd)
-            elif isinstance(fd, IOBase):
+            elif isinstance(fd, (IOBase, socket.socket)):
                 filenos.append(fd.fileno())
 
         fdarray = array.array("i", filenos)
@@ -2616,7 +2620,7 @@ class AsyncIOBackend(AsyncBackend):
         return CapacityLimiter(total_tokens)
 
     @classmethod
-    async def run_sync_in_worker_thread(  # type: ignore[return]
+    async def run_sync_in_worker_thread(  # type: ignore[return-value]
         cls,
         func: Callable[[Unpack[PosArgsT]], T_Retval],
         args: tuple[*PosArgsT],
@@ -2711,7 +2715,7 @@ class AsyncIOBackend(AsyncBackend):
         return f.result()
 
     @classmethod
-    def run_sync_soon(
+    def try_run_sync_soon(
         cls,
         func: Callable[[Unpack[PosArgsT]], object],
         args: tuple[*PosArgsT],
@@ -2721,7 +2725,7 @@ class AsyncIOBackend(AsyncBackend):
         context = copy_context()
         context.run(set_current_async_library, "asyncio")
         try:
-            loop.call_soon_threadsafe(context.run, func, *args)
+            loop.call_soon_threadsafe(func, *args, context=context)
         except RuntimeError:
             if loop.is_closed():
                 raise RunFinishedError from None
@@ -2792,11 +2796,8 @@ class AsyncIOBackend(AsyncBackend):
     async def connect_tcp(
         cls, host: str, port: int, local_address: IPSockAddrType | None = None
     ) -> abc.SocketStream:
-        transport, protocol = cast(
-            tuple[asyncio.Transport, StreamProtocol],
-            await get_running_loop().create_connection(
-                StreamProtocol, host, port, local_addr=local_address
-            ),
+        transport, protocol = await get_running_loop().create_connection(
+            StreamProtocol, host, port, local_addr=local_address
         )
         transport.pause_reading()
         return SocketStream(transport, protocol)
