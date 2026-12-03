@@ -2297,6 +2297,10 @@ class AsyncIOTaskInfo(TaskInfo):
 
 class TestRunner(abc.TestRunner):
     _send_stream: MemoryObjectSendStream[tuple[Awaitable[Any], asyncio.Future[Any]]]
+    _loop: AbstractEventLoop
+    _previous_exception_handler: (
+        Callable[[AbstractEventLoop, dict[str, Any]], Any] | None
+    )
 
     def __init__(
         self,
@@ -2321,7 +2325,9 @@ class TestRunner(abc.TestRunner):
 
     def __enter__(self) -> Self:
         self._runner.__enter__()
-        self.get_loop().set_exception_handler(self._exception_handler)
+        self._loop = self.get_loop()
+        self._previous_exception_handler = self._loop.get_exception_handler()
+        self._loop.set_exception_handler(self._exception_handler)
         return self
 
     def __exit__(
@@ -2330,7 +2336,12 @@ class TestRunner(abc.TestRunner):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        self._runner.__exit__(exc_type, exc_val, exc_tb)
+        try:
+            self._runner.__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self._loop.set_exception_handler(self._previous_exception_handler)
+
+        self._raise_async_exceptions()
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()

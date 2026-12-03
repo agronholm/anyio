@@ -1,0 +1,1 @@
+Fixed exceptions raised during asyncio test runner shutdown not being reported
