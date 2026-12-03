@@ -231,6 +231,36 @@ def test_asyncio_callback_exception_message(testdir: Pytester) -> None:
     )
 
 
+def test_asyncio_shutdown_exception(testdir: Pytester) -> None:
+    testdir.makepyfile(
+        """
+        import asyncio
+
+        import pytest
+
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+        @pytest.mark.anyio
+        async def test_failing_task_during_shutdown():
+            async def stubborn():
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    raise ValueError("lost")
+
+            asyncio.create_task(stubborn())
+            await asyncio.sleep(0)
+        """
+    )
+
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(failed=1)
+    result.stdout.fnmatch_lines(["*ValueError: lost*"])
+
+
 def test_autouse_async_fixture(testdir: Pytester) -> None:
     testdir.makeconftest(
         """
