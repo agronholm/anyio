@@ -1197,7 +1197,10 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        process.kill()
+        # The worker can exit before its return code is visible to the loop.
+        with suppress(ProcessLookupError):
+            process.kill()
+
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
@@ -1217,7 +1220,8 @@ async def _shutdown_process_pool_on_exit(workers: set[abc.Process]) -> None:
         workers = workers.copy()
         for process in workers:
             if process.returncode is None:
-                process.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
 
         for process in workers:
             await process.aclose()
@@ -2339,6 +2343,7 @@ class TestRunner(abc.TestRunner):
         try:
             self._runner.__exit__(exc_type, exc_val, exc_tb)
         finally:
+            # Finalizers can still report exceptions on a closed loop.
             self._loop.set_exception_handler(self._previous_exception_handler)
 
         self._raise_async_exceptions()
