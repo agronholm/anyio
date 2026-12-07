@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterable,
     AsyncIterator,
     Iterable,
@@ -250,10 +251,11 @@ class TestChain:
             await anext(iterator)
 
     async def test_checkpoints_empty_inputs(self) -> None:
-        async def outer() -> AsyncIterator[Iterable[int] | AsyncIterable[int]]:
+        async def outer() -> AsyncIterator[Iterable[int]]:
             yield []
             yield ()
 
+        iterator: AsyncGenerator[int, None]
         for iterator in (
             chain(),
             chain.from_iterable([]),
@@ -704,6 +706,7 @@ class TestIslice:
             await anext(islice_any([1, 2, 3], 0, 2, "a"))
 
     async def test_checkpoints_empty_results(self) -> None:
+        iterator: AsyncGenerator[int, None]
         for iterator in (islice([1, 2, 3], 0), islice([], 3)):
             await assert_cancelled_on_first_next(iterator)
 
@@ -714,6 +717,7 @@ class TestPairwise:
             assert await collect(iterator) == [(1, 2), (2, 3), (3, 4)]
 
     async def test_empty_results(self) -> None:
+        iterator: AsyncGenerator[tuple[int, int], None]
         for iterator in (
             pairwise([]),
             pairwise([1]),
@@ -723,6 +727,7 @@ class TestPairwise:
             assert await collect(iterator) == []
 
     async def test_checkpoints_empty_results(self) -> None:
+        iterator: AsyncGenerator[tuple[int, int], None]
         for iterator in (
             pairwise([]),
             pairwise([1]),
