@@ -1197,7 +1197,10 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        process.kill()
+        # The process can exit before the transport reports its return code.
+        with suppress(ProcessLookupError):
+            process.kill()
+
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
