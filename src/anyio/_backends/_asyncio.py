@@ -1197,10 +1197,7 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        # The worker can exit before its return code is visible to the loop.
-        with suppress(ProcessLookupError):
-            process.kill()
-
+        process.kill()
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
@@ -1220,8 +1217,7 @@ async def _shutdown_process_pool_on_exit(workers: set[abc.Process]) -> None:
         workers = workers.copy()
         for process in workers:
             if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
+                process.kill()
 
         for process in workers:
             await process.aclose()
@@ -2301,10 +2297,6 @@ class AsyncIOTaskInfo(TaskInfo):
 
 class TestRunner(abc.TestRunner):
     _send_stream: MemoryObjectSendStream[tuple[Awaitable[Any], asyncio.Future[Any]]]
-    _loop: AbstractEventLoop
-    _previous_exception_handler: (
-        Callable[[AbstractEventLoop, dict[str, Any]], Any] | None
-    )
 
     def __init__(
         self,
@@ -2325,13 +2317,25 @@ class TestRunner(abc.TestRunner):
 
         self._runner = Runner(debug=debug, loop_factory=loop_factory)
         self._exceptions: list[BaseException] = []
+        self._collect_exceptions = False
         self._runner_task: asyncio.Task | None = None
 
     def __enter__(self) -> Self:
         self._runner.__enter__()
-        self._loop = self.get_loop()
-        self._previous_exception_handler = self._loop.get_exception_handler()
-        self._loop.set_exception_handler(self._exception_handler)
+        loop = self.get_loop()
+        previous_handler = loop.get_exception_handler()
+        runner_ref = weakref.ref(self)
+
+        def exception_handler(loop: AbstractEventLoop, context: dict[str, Any]) -> None:
+            if (runner := runner_ref()) is not None and runner._collect_exceptions:
+                runner._exception_handler(loop, context)
+            elif previous_handler is None:
+                loop.default_exception_handler(context)
+            else:
+                previous_handler(loop, context)
+
+        self._collect_exceptions = True
+        loop.set_exception_handler(exception_handler)
         return self
 
     def __exit__(
@@ -2343,8 +2347,9 @@ class TestRunner(abc.TestRunner):
         try:
             self._runner.__exit__(exc_type, exc_val, exc_tb)
         finally:
-            # Finalizers can still report exceptions on a closed loop.
-            self._loop.set_exception_handler(self._previous_exception_handler)
+            # Finalizers can still report errors after shutdown. Stop collecting
+            # them without calling set_exception_handler() on the closed loop.
+            self._collect_exceptions = False
 
         self._raise_async_exceptions()
 

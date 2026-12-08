@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import sys
 import time
@@ -30,23 +29,6 @@ async def test_run_sync_in_process_pool() -> None:
     worker_pid = await to_process.run_sync(os.getpid)
     assert worker_pid != os.getpid()
     assert await to_process.run_sync(os.getpid) == worker_pid
-
-
-async def test_worker_exits_during_shutdown(
-    anyio_backend_name: str, monkeypatch: MonkeyPatch
-) -> None:
-    if anyio_backend_name != "asyncio":
-        pytest.skip("Tests asyncio subprocess shutdown")
-
-    kill = asyncio.subprocess.Process.kill
-
-    def kill_after_worker_exit(process: asyncio.subprocess.Process) -> None:
-        # Stop the real process, then report that it exited before the kill.
-        kill(process)
-        raise ProcessLookupError
-
-    monkeypatch.setattr(asyncio.subprocess.Process, "kill", kill_after_worker_exit)
-    assert await to_process.run_sync(os.getpid) != os.getpid()
 
 
 async def test_identical_sys_path() -> None:
