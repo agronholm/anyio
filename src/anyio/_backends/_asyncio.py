@@ -1197,7 +1197,10 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        process.kill()
+        # The process can exit before the transport reports its return code.
+        with suppress(ProcessLookupError):
+            process.kill()
+
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
@@ -2317,11 +2320,25 @@ class TestRunner(abc.TestRunner):
 
         self._runner = Runner(debug=debug, loop_factory=loop_factory)
         self._exceptions: list[BaseException] = []
+        self._collect_exceptions = False
         self._runner_task: asyncio.Task | None = None
 
     def __enter__(self) -> Self:
         self._runner.__enter__()
-        self.get_loop().set_exception_handler(self._exception_handler)
+        loop = self.get_loop()
+        previous_handler = loop.get_exception_handler()
+        runner_ref = weakref.ref(self)
+
+        def exception_handler(loop: AbstractEventLoop, context: dict[str, Any]) -> None:
+            if (runner := runner_ref()) is not None and runner._collect_exceptions:
+                runner._exception_handler(loop, context)
+            elif previous_handler is None:
+                loop.default_exception_handler(context)
+            else:
+                previous_handler(loop, context)
+
+        self._collect_exceptions = True
+        loop.set_exception_handler(exception_handler)
         return self
 
     def __exit__(
@@ -2330,7 +2347,14 @@ class TestRunner(abc.TestRunner):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        self._runner.__exit__(exc_type, exc_val, exc_tb)
+        try:
+            self._runner.__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            # Finalizers can still report errors after shutdown. Stop collecting
+            # them without calling set_exception_handler() on the closed loop.
+            self._collect_exceptions = False
+
+        self._raise_async_exceptions()
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()
