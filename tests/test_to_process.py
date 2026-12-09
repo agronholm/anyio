@@ -5,6 +5,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from textwrap import dedent
 from unittest.mock import Mock
 
 import pytest
@@ -14,6 +15,7 @@ from anyio import (
     CancelScope,
     create_task_group,
     fail_after,
+    run_process,
     to_process,
     wait_all_tasks_blocked,
 )
@@ -173,3 +175,41 @@ async def test_entrypoint_main_module(monkeypatch: MonkeyPatch, tmp_path: Path) 
     script_path.write_text("foo=3")
     monkeypatch.setattr("__main__.__file__", str(script_path))
     assert await to_process.run_sync(_check_main_importable) == 3
+
+
+async def test_run_sync_from_module(tmp_path: Path, anyio_backend_name: str) -> None:
+    package = tmp_path / "app"
+    package.mkdir()
+    (package / "__init__.py").write_text("NUMBER = 7\n")
+    (package / "worker_app.py").write_text(
+        dedent(
+            """\
+            from __future__ import annotations
+
+            import sys
+
+            from anyio import run, to_process
+
+            from . import NUMBER
+
+
+            def square() -> int:
+                return NUMBER * NUMBER
+
+
+            async def main() -> None:
+                print(await to_process.run_sync(square))
+
+
+            if __name__ == "__main__":
+                run(main, backend=sys.argv[1])
+            """
+        )
+    )
+    result = await run_process(
+        [sys.executable, "-m", "app.worker_app", anyio_backend_name],
+        cwd=tmp_path,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+    assert result.stdout.strip() == b"49"
