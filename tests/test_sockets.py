@@ -893,6 +893,12 @@ class TestTCPStream:
         thread.join()
         assert thread_exception is None
 
+    async def test_connect_tcp_empty_tls_hostname(self) -> None:
+        # An empty tls_hostname must not silently downgrade to a plaintext
+        # connection: it is a configuration error, raised before connecting.
+        with pytest.raises(ValueError, match="tls_hostname must not be empty"):
+            await connect_tcp("127.0.0.1", 12345, tls_hostname="")
+
     async def test_connect_tcp_with_tls_unicode_hostname(
         self,
         server_sock: socket.socket,
