@@ -1,0 +1,1 @@
+Fixed text streams losing buffered bytes from stateful encoders when closing or sending EOF.

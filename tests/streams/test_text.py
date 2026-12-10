@@ -6,7 +6,7 @@ from contextlib import AbstractContextManager, nullcontext
 
 import pytest
 
-from anyio import EndOfStream, create_memory_object_stream
+from anyio import ClosedResourceError, EndOfStream, create_memory_object_stream
 from anyio.abc import ObjectStream, ObjectStreamConnectable
 from anyio.streams.stapled import StapledObjectStream
 from anyio.streams.text import (
@@ -63,6 +63,46 @@ async def test_send() -> None:
 
     send_stream.close()
     receive_stream.close()
+
+
+async def test_send_flushes_encoder_on_close() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](2)
+    with receive_stream:
+        text_stream = TextSendStream(send_stream, encoding="idna")
+        await text_stream.send("www.bücher")
+        await text_stream.aclose()
+        await text_stream.aclose()
+
+        assert b"".join([chunk async for chunk in receive_stream]) == (
+            "www.bücher".encode("idna")
+        )
+
+
+async def test_encoder_finalization_error_closes_transport() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](2)
+    with receive_stream:
+        text_stream = TextSendStream(send_stream, encoding="idna")
+        await text_stream.send("a" * 64)  # IDNA limits a complete label to 63 bytes.
+        with pytest.raises(UnicodeError):
+            await text_stream.aclose()
+
+        with pytest.raises(ClosedResourceError):
+            await send_stream.send(b"")
+
+
+async def test_send_eof_flushes_encoder() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](2)
+    with send_stream, receive_stream:
+        stream = TextStream(
+            StapledObjectStream(send_stream, receive_stream), encoding="idna"
+        )
+        await stream.send("www.bücher")
+        await stream.send_eof()
+        await stream.send_eof()
+
+        assert b"".join([chunk async for chunk in receive_stream]) == (
+            "www.bücher".encode("idna")
+        )
 
 
 @pytest.mark.xfail(
