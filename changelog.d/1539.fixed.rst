@@ -1,0 +1,1 @@
+Fixed ``TLSStream.aclose()`` raising an exception (such as a raw ``ssl.SSLError``) after a previous ``receive()`` had failed because the peer dropped or reset the connection

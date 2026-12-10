@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import socket
 import ssl
+import struct
 from contextlib import AbstractContextManager, ExitStack
 from threading import Thread
 from typing import NoReturn
@@ -389,6 +390,40 @@ class TestTLSStream:
             server_sock.close()
 
         assert server_exc is None
+
+    @pytest.mark.parametrize("reset", [False, True], ids=["eof", "reset"])
+    async def test_aclose_after_broken_receive(
+        self,
+        server_context: ssl.SSLContext,
+        client_context: ssl.SSLContext,
+        reset: bool,
+    ) -> None:
+        def serve_sync() -> None:
+            conn, _addr = server_sock.accept()
+            if reset:
+                conn.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+                )
+
+            conn.close()
+
+        server_sock = server_context.wrap_socket(socket.socket(), server_side=True)
+        server_sock.bind(("127.0.0.1", 0))
+        server_sock.listen()
+        server_thread = Thread(target=serve_sync, daemon=True)
+        server_thread.start()
+        try:
+            async with await connect_tcp(*server_sock.getsockname()) as stream:
+                wrapper = await TLSStream.wrap(
+                    stream, hostname="localhost", ssl_context=client_context
+                )
+                with pytest.raises(BrokenResourceError):
+                    await wrapper.receive()
+
+                await wrapper.aclose()
+        finally:
+            server_thread.join()
+            server_sock.close()
 
     async def test_receive_send_after_eof(
         self, server_context: ssl.SSLContext, client_context: ssl.SSLContext
