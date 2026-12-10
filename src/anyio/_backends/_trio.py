@@ -736,6 +736,8 @@ class Lock(BaseLock):
     def _convert_runtime_error_msg(exc: RuntimeError) -> None:
         if exc.args == ("attempt to re-acquire an already held Lock",):
             exc.args = ("Attempted to acquire an already held Lock",)
+        elif exc.args == ("can't release a Lock you don't own",):
+            exc.args = ("The current task is not holding this lock",)
 
     async def acquire(self) -> None:
         if not self._fast_acquire:
@@ -770,7 +772,11 @@ class Lock(BaseLock):
         return self.__original.locked()
 
     def release(self) -> None:
-        self.__original.release()
+        try:
+            self.__original.release()
+        except RuntimeError as exc:
+            self._convert_runtime_error_msg(exc)
+            raise
 
     def statistics(self) -> LockStatistics:
         orig_statistics = self.__original.statistics()

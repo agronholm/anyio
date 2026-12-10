@@ -1,0 +1,3 @@
+Fixed the trio backend's ``Lock.release()`` leaking trio's raw error message
+(``can't release a Lock you don't own``) instead of the normalized
+``The current task is not holding this lock`` used on the asyncio backend.
