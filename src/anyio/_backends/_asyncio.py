@@ -947,6 +947,7 @@ class WorkerThreadPool:
         # Workers acquire the pool lock when removing themselves on exit.
         for worker in workers:
             worker.join()
+
         for worker in retired:
             if worker not in workers:
                 worker.join()
@@ -958,10 +959,6 @@ class WorkerThreadPool:
                 worker.queue.put_nowait(None)
 
             self.idle_workers.clear()
-            finished = self._pop_finished_retired_workers()
-
-        for worker in finished:
-            worker.join()
 
 
 class WorkerThread(Thread):
