@@ -1,0 +1,1 @@
+Fixed retired asyncio worker threads keeping their OS thread stacks mapped on Python 3.13+ when an exception reference cycle delays garbage collection

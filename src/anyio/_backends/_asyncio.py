@@ -56,7 +56,7 @@ from typing import (
     TypeVar,
     cast,
 )
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 from .. import (
     CapacityLimiterStatistics,
@@ -882,8 +882,20 @@ class WorkerThreadPool:
         self.lock = threading.Lock()
         self.workers: set[WorkerThread] = set()
         self.idle_workers: dict[WorkerThread, None] = {}
+        self.retired_workers: WeakSet[WorkerThread] = WeakSet()
         self.stopping = False
         self.draining = False
+
+    def _pop_finished_retired_workers(self) -> list[WorkerThread]:
+        """Collect finished retired workers while holding ``self.lock``."""
+        if not self.retired_workers:
+            return []
+
+        finished = [w for w in self.retired_workers if not w.is_alive()]
+        for worker in finished:
+            self.retired_workers.discard(worker)
+
+        return finished
 
     def submit(
         self,
@@ -897,6 +909,7 @@ class WorkerThreadPool:
             if self.stopping:
                 raise RuntimeError("The worker thread pool is shutting down")
 
+            finished = self._pop_finished_retired_workers()
             if self.idle_workers:
                 worker, _ = self.idle_workers.popitem()
             else:
@@ -910,6 +923,9 @@ class WorkerThreadPool:
 
             worker.queue.put_nowait((context, func, args, future, cancel_scope))
 
+        for retired in finished:
+            retired.join()
+
         return future
 
     def shutdown(self) -> None:
@@ -918,9 +934,11 @@ class WorkerThreadPool:
                 raise RuntimeError("Cannot shut down the pool from a worker thread")
 
             workers = list(self.workers)
+            retired = list(self.retired_workers)
             if not self.stopping:
                 self.stopping = True
                 self.idle_workers.clear()
+                self.retired_workers.clear()
                 for worker in workers:
                     # A job may still be queued. Leave room for the shutdown command
                     # behind it so submitted work can finish before the worker exits.
@@ -929,6 +947,10 @@ class WorkerThreadPool:
         # Workers acquire the pool lock when removing themselves on exit.
         for worker in workers:
             worker.join()
+
+        for worker in retired:
+            if worker not in workers:
+                worker.join()
 
     def drain(self) -> None:
         with self.lock:
@@ -1029,6 +1051,12 @@ class WorkerThread(Thread):
             with self.pool.lock:
                 self.pool.idle_workers.pop(self, None)
                 self.pool.workers.discard(self)
+                finished = self.pool._pop_finished_retired_workers()
+                if not self.pool.stopping:
+                    self.pool.retired_workers.add(self)
+
+            for retired in finished:
+                retired.join()
 
 
 _threadpool = WorkerThreadPool()

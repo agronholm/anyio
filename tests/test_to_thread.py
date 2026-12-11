@@ -847,3 +847,46 @@ def test_asyncio_run_does_not_leak_event_loop() -> None:
 
     gc.collect()
     assert loop_ref() is None
+
+
+@skipif_pypy_mark
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_asyncio_retired_worker_joined_when_kept_alive_by_exception_cycle(
+    asyncio_worker_pool: Any, mocker: MockerFixture
+) -> None:
+    asyncio_worker_pool.max_idle_time = 0.05
+    join_spy = mocker.spy(threading.Thread, "join")
+    worker_refs: list[weakref.ref[threading.Thread]] = []
+
+    def fail() -> NoReturn:
+        worker_refs.append(weakref.ref(threading.current_thread()))
+        raise ValueError("boom")
+
+    gc.disable()
+    try:
+        try:
+            await to_thread.run_sync(fail)
+        except ValueError as exc:
+            cycle: list[Any] = [exc]
+            cycle.append(cycle)
+
+        worker_ref = worker_refs[0]
+        for _ in range(500):
+            worker = worker_ref()
+            if worker is not None and not worker.is_alive():
+                del worker
+                break
+
+            del worker
+            await anyio.sleep(0.01)
+
+        worker = worker_ref()
+        assert worker is not None
+        assert not worker.is_alive()
+        del worker
+
+        await to_thread.run_sync(int)
+        assert any(call.args[0] is worker_ref() for call in join_spy.call_args_list)
+    finally:
+        gc.enable()
+        gc.collect()
