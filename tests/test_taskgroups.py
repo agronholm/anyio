@@ -1750,6 +1750,26 @@ class TestUncancel:
 
         assert task.cancelled()
 
+    async def test_timeout_expires_while_child_raises(self) -> None:
+        """
+        Test that when an enclosing ``asyncio.timeout()`` expires while a child task
+        raises an exception, the task group raises that exception and the host task is
+        not cancelled afterwards, as the timeout has handled its own cancellation.
+
+        """
+
+        async def child() -> None:
+            timeout.reschedule(asyncio.get_running_loop().time())
+            raise RuntimeError("child failed")
+
+        with pytest.RaisesGroup(RuntimeError):
+            async with asyncio.timeout(None) as timeout:
+                async with create_task_group() as tg:
+                    tg.start_soon(child)
+                    await sleep_forever()
+
+        await checkpoint()
+
     async def test_cancel_message_replaced(self) -> None:
         task = asyncio.current_task()
         assert task
