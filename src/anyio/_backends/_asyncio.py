@@ -688,11 +688,34 @@ class TaskGroup(abc.TaskGroup):
                 if self.cancel_scope.__exit__(type(exc), exc, exc.__traceback__):
                     return True
 
+                if not isinstance(exc, CancelledError):
+                    self._recancel_host_task()
+
                 raise
 
             return self.cancel_scope.__exit__(exc_type, exc_val, exc_tb)
         finally:
             del exc_val, exc_tb, self._exceptions
+
+    def _recancel_host_task(self) -> None:
+        """
+        Request again a native cancellation of the host task that arrived while this task
+        group was active, but whose ``CancelledError`` was not raised because the child
+        task exceptions took priority, as ``asyncio.TaskGroup`` does on Python 3.13+.
+
+        This is a method so that ``__aexit__()``, whose frame is in the raised
+        exception's traceback, holds no reference to the host task.
+
+        """
+        scope = self.cancel_scope
+        if (
+            scope._pending_uncancellations is not None
+            and not scope._parent_cancellation_is_visible_to_us
+        ):
+            host_task = cast(asyncio.Task, current_task())
+            if host_task.cancelling() > scope._cancelling_at_enter:
+                host_task.uncancel()
+                host_task.cancel()
 
     def _spawn(
         self,

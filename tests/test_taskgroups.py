@@ -1723,6 +1723,33 @@ class TestUncancel:
 
         assert task.cancelled()
 
+    async def test_native_cancel_while_child_raises(self) -> None:
+        """
+        Test that a native cancellation of a task group's host task is not lost when a
+        child task raises an exception at the same time, and the task group raises that
+        exception instead.
+
+        """
+
+        async def taskfunc() -> None:
+            async def child() -> None:
+                task.cancel()
+                raise RuntimeError("child failed")
+
+            with pytest.RaisesGroup(RuntimeError):
+                async with create_task_group() as tg:
+                    tg.start_soon(child)
+                    await sleep_forever()
+
+            await checkpoint()
+            pytest.fail("The native cancellation was lost")
+
+        task = asyncio.get_running_loop().create_task(taskfunc())
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert task.cancelled()
+
     async def test_cancel_message_replaced(self) -> None:
         task = asyncio.current_task()
         assert task
