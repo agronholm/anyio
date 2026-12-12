@@ -195,6 +195,18 @@ def is_anyio_cancellation(exc: CancelledError) -> bool:
         return False
 
 
+def _recancel_if_still_requested(task: asyncio.Task, cancelling: int) -> None:
+    """
+    Request again a native cancellation of ``task`` whose ``CancelledError`` was not
+    raised, if the task still has more cancellation requests than ``cancelling``, without
+    changing their count.
+
+    """
+    if not task.done() and task.cancelling() > cancelling:
+        task.uncancel()
+        task.cancel()
+
+
 class CancelScope(BaseCancelScope):
     __slots__ = (
         "_active",
@@ -688,11 +700,42 @@ class TaskGroup(abc.TaskGroup):
                 if self.cancel_scope.__exit__(type(exc), exc, exc.__traceback__):
                     return True
 
+                if not isinstance(exc, CancelledError):
+                    self._recancel_host_task()
+
                 raise
 
             return self.cancel_scope.__exit__(exc_type, exc_val, exc_tb)
         finally:
             del exc_val, exc_tb, self._exceptions
+
+    def _recancel_host_task(self) -> None:
+        """
+        Request again a native cancellation of the host task that arrived while this task
+        group was active, but whose ``CancelledError`` was not raised because the child
+        task exceptions took priority, as ``asyncio.TaskGroup`` does on Python 3.13+.
+
+        This is a method so that ``__aexit__()``, whose frame is in the raised
+        exception's traceback, holds no reference to the host task.
+
+        """
+        scope = self.cancel_scope
+        if (
+            scope._pending_uncancellations is not None
+            and not scope._parent_cancellation_is_visible_to_us
+        ):
+            host_task = cast(asyncio.Task, current_task())
+            if sys.version_info >= (3, 13):
+                _recancel_if_still_requested(host_task, scope._cancelling_at_enter)
+            else:
+                # Before Python 3.13, Task.uncancel() does not withdraw a cancellation
+                # requested while the task is running, so one requested here would
+                # outlive an enclosing asyncio.timeout() that handles its own
+                # cancellation on exit. Request it when the task yields instead, if the
+                # cancellation still stands then.
+                get_running_loop().call_soon(
+                    _recancel_if_still_requested, host_task, scope._cancelling_at_enter
+                )
 
     def _spawn(
         self,
