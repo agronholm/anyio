@@ -1,0 +1,2 @@
+Added the ``session`` parameter to :meth:`anyio.streams.tls.TLSStream.wrap` to support
+client-side TLS session resumption
