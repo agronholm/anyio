@@ -1,0 +1,1 @@
+Added support for the ``size`` parameter of ``AsyncFile.readline()`` and the ``hint`` parameter of ``AsyncFile.readlines()`` (including ``SpooledTemporaryFile``)
