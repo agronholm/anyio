@@ -55,6 +55,20 @@ class TestAsyncFile:
         assert f.closed
         assert data == testdata
 
+    async def test_readline_size(self, tmp_path: pathlib.Path) -> None:
+        testpath = tmp_path.joinpath("testfile")
+        testpath.write_bytes(b"alpha line\nbeta line\n")
+        async with await open_file(testpath, "rb") as f:
+            assert await f.readline(3) == b"alp"
+            assert await f.readline() == b"ha line\n"
+
+    async def test_readlines_hint(self, tmp_path: pathlib.Path) -> None:
+        testpath = tmp_path.joinpath("testfile")
+        testpath.write_bytes(b"alpha line\nbeta line\ngamma line\n")
+        async with await open_file(testpath, "rb") as f:
+            assert await f.readlines(6) == [b"alpha line\n"]
+            assert await f.readlines() == [b"beta line\n", b"gamma line\n"]
+
     async def test_readinto(self, testdatafile: pathlib.Path, testdata: bytes) -> None:
         buffer = bytearray(100)
         async with await open_file(testdatafile, "rb") as f:
