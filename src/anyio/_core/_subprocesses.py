@@ -106,8 +106,10 @@ async def run_process(
             if process.stderr:
                 tg.start_soon(drain_stream, process.stderr, 1)
 
-            if process.stdin and input:
-                await process.stdin.send(input)
+            if process.stdin:
+                if input:
+                    await process.stdin.send(input)
+
                 await process.stdin.aclose()
 
             await process.wait()
