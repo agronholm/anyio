@@ -945,7 +945,7 @@ class WorkerThread(Thread):
         if sys.version_info >= (3, 14):
             kwargs["context"] = Context()
 
-        super().__init__(name="AnyIO worker thread", daemon=False, **kwargs)
+        super().__init__(name="AnyIO worker thread", daemon=True, **kwargs)
         self.pool = pool
         self.queue: Queue[
             tuple[Context, Callable, tuple, asyncio.Future, CancelScope] | None

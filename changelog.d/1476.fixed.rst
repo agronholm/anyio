@@ -1,0 +1,2 @@
+Fixed worker threads abandoned on cancellation blocking interpreter shutdown on asyncio,
+by making asyncio worker threads daemonic, as they are on Trio
