@@ -1456,9 +1456,10 @@ async def test_cancel_native_future_tasks_cancel_scope() -> None:
         tg.cancel_scope.cancel()
 
 
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
 @pytest.mark.parametrize("anyio_backend", asyncio_params)
-async def test_abandoned_task_in_cancel_scope_collected() -> None:
+async def test_abandoned_task_in_cancel_scope_collected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def wait_native_future() -> None:
         with CancelScope():
             entered.set()
@@ -1468,8 +1469,15 @@ async def test_abandoned_task_in_cancel_scope_collected() -> None:
     task = asyncio.create_task(wait_native_future())
     await entered.wait()
     task_ref = weakref.ref(task)
-    del task
-    gc.collect()
+
+    # Pytest stores unraisable exceptions, including the traceback from closing
+    # the abandoned coroutine outside its owning task. The traceback can keep
+    # the task alive through the cancel scope. Use the non-retaining default hook.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "unraisablehook", sys.__unraisablehook__)
+        del task
+        gc.collect()
+
     assert task_ref() is None
 
 
