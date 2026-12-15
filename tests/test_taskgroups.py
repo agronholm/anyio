@@ -6,6 +6,7 @@ import math
 import re
 import sys
 import time
+import weakref
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Coroutine
 from contextlib import aclosing
@@ -1453,6 +1454,23 @@ async def test_cancel_native_future_tasks_cancel_scope() -> None:
     async with anyio.create_task_group() as tg:
         tg.start_soon(wait_native_future)
         tg.cancel_scope.cancel()
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_abandoned_task_in_cancel_scope_collected() -> None:
+    async def wait_native_future() -> None:
+        with CancelScope():
+            entered.set()
+            await asyncio.get_running_loop().create_future()
+
+    entered = asyncio.Event()
+    task = asyncio.create_task(wait_native_future())
+    await entered.wait()
+    task_ref = weakref.ref(task)
+    del task
+    gc.collect()
+    assert task_ref() is None
 
 
 @pytest.mark.parametrize("anyio_backend", asyncio_params)

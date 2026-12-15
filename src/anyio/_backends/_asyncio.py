@@ -564,11 +564,20 @@ class TaskState:
     itself because there are no guarantees about its implementation.
     """
 
-    __slots__ = "__weakref__", "cancel_scope", "parent_id"
+    __slots__ = "__weakref__", "_cancel_scope", "parent_id"
 
     def __init__(self, parent_id: int | None, cancel_scope: CancelScope | None):
         self.parent_id = parent_id
+        self._cancel_scope: weakref.ReferenceType[CancelScope] | None = None
         self.cancel_scope = cancel_scope
+
+    @property
+    def cancel_scope(self) -> CancelScope | None:
+        return self._cancel_scope() if self._cancel_scope is not None else None
+
+    @cancel_scope.setter
+    def cancel_scope(self, value: CancelScope | None) -> None:
+        self._cancel_scope = weakref.ref(value) if value is not None else None
 
 
 _task_states: WeakKeyDictionary[asyncio.Task, TaskState] = WeakKeyDictionary()
