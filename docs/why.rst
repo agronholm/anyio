@@ -16,7 +16,7 @@ it only provides a very narrow API that severely limits its usefulness.
 
 First and foremost, the :class:`asyncio.TaskGroup` class does not offer any way to cancel, or even list all of the
 contained tasks, so in order to do that, you would still have to keep track of any tasks you create. This also makes it
-problematic to pass the task group to a child tasks, as tracking the tasks becomes a lot more tedious in such cases.
+problematic to pass the task group to child tasks, as tracking the tasks becomes a lot more tedious in such cases.
 
 Secondly, while AnyIO (and Trio_) has long provided a way to wait until a newly launched task signals readiness,
 :class:`asyncio.TaskGroup` still does not provide any such mechanism, leaving users to devise their own, often
