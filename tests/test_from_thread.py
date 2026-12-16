@@ -342,16 +342,16 @@ class TestRunSyncFromThread:
 
 
 @pytest.mark.parametrize("close_during_schedule", [False, True])
-def test_run_sync_soon_closed_event_loop(close_during_schedule: bool) -> None:
+def test_try_run_sync_soon_closed_event_loop(close_during_schedule: bool) -> None:
     from anyio._backends._asyncio import AsyncIOBackend
 
     loop = asyncio.new_event_loop()
     callback = Mock()
     original_call_soon_threadsafe = loop.call_soon_threadsafe
 
-    def call_soon_threadsafe(*args: Any) -> None:
+    def call_soon_threadsafe(*args: Any, **kwargs: Any) -> None:
         loop.close()
-        original_call_soon_threadsafe(*args)
+        original_call_soon_threadsafe(*args, **kwargs)
 
     if close_during_schedule:
         loop.call_soon_threadsafe = Mock(  # type: ignore[method-assign]
@@ -362,7 +362,7 @@ def test_run_sync_soon_closed_event_loop(close_during_schedule: bool) -> None:
 
     try:
         with pytest.raises(RunFinishedError):
-            AsyncIOBackend.run_sync_soon(callback, (), loop)
+            AsyncIOBackend.try_run_sync_soon(callback, (), loop)
     finally:
         loop.close()
 
@@ -954,6 +954,21 @@ class TestBlockingPortal:
         with start_blocking_portal(anyio_backend_name, anyio_backend_options) as portal:
             with pytest.raises(RuntimeError, match="Task exited"):
                 portal.start_task(taskfunc)
+
+    def test_start_started_twice(
+        self, anyio_backend_name: str, anyio_backend_options: dict[str, Any]
+    ) -> None:
+        async def taskfunc(*, task_status: TaskStatus[int]) -> None:
+            task_status.started(1)
+            task_status.started(2)
+
+        with start_blocking_portal(anyio_backend_name, anyio_backend_options) as portal:
+            future, value = portal.start_task(taskfunc)
+            assert value == 1
+            with pytest.raises(
+                RuntimeError, match="called 'started' twice on the same task status"
+            ):
+                future.result()
 
     def test_start_with_name(
         self, anyio_backend_name: str, anyio_backend_options: dict[str, Any]

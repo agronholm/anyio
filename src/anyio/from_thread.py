@@ -11,7 +11,7 @@ __all__ = (
 
 import sys
 from collections.abc import Awaitable, Callable, Coroutine, Generator
-from concurrent.futures import Future
+from concurrent.futures import Future, InvalidStateError
 from contextlib import (
     AbstractAsyncContextManager,
     AbstractContextManager,
@@ -179,7 +179,12 @@ class _BlockingPortalTaskStatus(TaskStatus):
         self._future = future
 
     def started(self, value: object = None) -> None:
-        self._future.set_result(value)
+        try:
+            self._future.set_result(value)
+        except InvalidStateError:
+            raise RuntimeError(
+                "called 'started' twice on the same task status"
+            ) from None
 
 
 class BlockingPortal:
@@ -252,7 +257,7 @@ class BlockingPortal:
                     scope.cancel("the future was cancelled")
                 elif event_loop_thread_id is not None:
                     try:
-                        self._token.backend_class.run_sync_soon(
+                        self._token.backend_class.try_run_sync_soon(
                             scope.cancel,
                             ("the future was cancelled",),
                             self._token.native_token,
@@ -393,7 +398,7 @@ class BlockingPortal:
 
                 def cancel_target(_: Future[None]) -> None:
                     try:
-                        self._token.backend_class.run_sync_soon(
+                        self._token.backend_class.try_run_sync_soon(
                             scope.cancel,
                             ("the calling task was cancelled",),
                             self._token.native_token,
@@ -406,7 +411,7 @@ class BlockingPortal:
 
         def notify_source(_: Future[T_Retval]) -> None:
             try:
-                source_token.backend_class.run_sync_soon(
+                source_token.backend_class.try_run_sync_soon(
                     event.set, (), source_token.native_token
                 )
             except RunFinishedError:
@@ -420,7 +425,7 @@ class BlockingPortal:
                     future.set_exception(exc)
 
         future.add_done_callback(notify_source)
-        self._token.backend_class.run_sync_soon(
+        self._token.backend_class.try_run_sync_soon(
             spawn_task, (), self._token.native_token
         )
         try:
