@@ -120,6 +120,9 @@ class BufferedByteReceiveStream(ByteReceiveStream):
             except EndOfStream as exc:
                 raise IncompleteRead from exc
 
+            if not self._buffer and len(chunk) == nbytes:
+                return chunk
+
             self._buffer.extend(chunk)
 
     async def receive_until(self, delimiter: bytes, max_bytes: int) -> bytes:
