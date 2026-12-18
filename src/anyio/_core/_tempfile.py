@@ -354,19 +354,19 @@ class SpooledTemporaryFile(AsyncFile[AnyStr]):
 
         return await super().read1(size)
 
-    async def readline(self) -> AnyStr:
+    async def readline(self, size: int = -1) -> AnyStr:
         if not self._rolled:
             await checkpoint_if_cancelled()
-            return self._fp.readline()
+            return self._fp.readline(size)
 
-        return await super().readline()  # type: ignore[return-value]
+        return await super().readline(size)  # type: ignore[return-value]
 
-    async def readlines(self) -> list[AnyStr]:
+    async def readlines(self, hint: int = -1) -> list[AnyStr]:
         if not self._rolled:
             await checkpoint_if_cancelled()
-            return self._fp.readlines()
+            return self._fp.readlines(hint)
 
-        return await super().readlines()  # type: ignore[return-value]
+        return await super().readlines(hint)  # type: ignore[return-value]
 
     async def readinto(self: SpooledTemporaryFile[bytes], b: WriteableBuffer) -> int:
         if not self._rolled:
