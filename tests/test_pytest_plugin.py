@@ -231,6 +231,46 @@ def test_asyncio_callback_exception_message(testdir: Pytester) -> None:
     )
 
 
+def test_asyncio_shutdown_exception(testdir: Pytester) -> None:
+    testdir.makepyfile(
+        """
+        import asyncio
+
+        import pytest
+
+
+        pending = []
+
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+        @pytest.mark.anyio
+        async def test_failing_task_during_shutdown():
+            started = asyncio.Event()
+
+            async def fail_on_cancel():
+                try:
+                    started.set()
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    raise ValueError("failed during shutdown") from None
+
+            pending.append(asyncio.create_task(fail_on_cancel()))
+            await started.wait()
+
+        @pytest.mark.anyio
+        async def test_next_runner_works():
+            pass
+        """
+    )
+
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*ValueError: failed during shutdown*"])
+
+
 def test_autouse_async_fixture(testdir: Pytester) -> None:
     testdir.makeconftest(
         """
