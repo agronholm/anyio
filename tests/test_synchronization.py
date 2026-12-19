@@ -119,6 +119,14 @@ class TestLock:
         ):
             lock.acquire_nowait()
 
+    async def test_release_unheld(self) -> None:
+        # The error message must be the same on every backend.
+        lock = Lock()
+        with pytest.raises(
+            RuntimeError, match="The current task is not holding this lock"
+        ):
+            lock.release()
+
     @pytest.mark.parametrize(
         "release_first",
         [pytest.param(False, id="releaselast"), pytest.param(True, id="releasefirst")],
