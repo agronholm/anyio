@@ -18,6 +18,7 @@ from .. import (
     ClosedResourceError,
     EndOfStream,
     TypedAttributeSet,
+    from_thread,
     to_thread,
     typed_attribute,
 )
@@ -166,6 +167,7 @@ class FileWriteStream(_BaseFileStream, ByteSendStream):
         # single write() call, so keep writing until everything is sent.
         view = memoryview(item)
         while True:
+            from_thread.check_cancelled()
             written = self._file.write(view)
             if not written:
                 if view:
