@@ -138,6 +138,35 @@ async def test_cancelscope_propagation() -> None:
     assert cancel_scope.cancelled_caught
 
 
+async def test_from_thread_run_after_host_cancellation() -> None:
+    cancelled = threading.Event()
+    entered = Event()
+    release = Event()
+    scope = CancelScope()
+
+    async def checkpoint() -> None:
+        entered.set()
+        await release.wait()
+
+    def worker() -> None:
+        cancelled.wait()
+        with pytest.raises(CancelledError):
+            from_thread.run(checkpoint)
+
+    async def host() -> None:
+        with scope:
+            await to_thread.run_sync(worker)
+
+    async with create_task_group() as group:
+        group.start_soon(host)
+        await wait_all_tasks_blocked()
+        scope.cancel()
+        cancelled.set()
+        await entered.wait()
+        await wait_all_tasks_blocked()
+        release.set()
+
+
 async def test_cancelscope_propagation_when_abandoned() -> None:
     host_cancelled_event = Event()
     completed_event = Event()

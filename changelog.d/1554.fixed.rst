@@ -1,0 +1,1 @@
+Fixed asyncio cancellation delivery to a coroutine started by ``from_thread.run()`` after its worker thread’s host cancel scope was cancelled.
