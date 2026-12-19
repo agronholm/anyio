@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import sys
@@ -21,6 +22,7 @@ from anyio import (
     fail_after,
     open_process,
     run_process,
+    sleep,
 )
 from anyio._core._eventloop import get_async_backend
 from anyio.streams.buffered import BufferedByteReceiveStream
@@ -59,6 +61,29 @@ async def test_pathlike_command_not_passed_to_shell(tmp_path: Path) -> None:
         await run_process(command)
 
     assert not marker.exists()
+
+
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_run_process_native_cancellation(tmp_path: Path) -> None:
+    started = tmp_path / "started"
+    completed = tmp_path / "completed"
+    child = (
+        "import sys, time; from pathlib import Path; "
+        "Path(sys.argv[1]).touch(); time.sleep(1); Path(sys.argv[2]).touch()"
+    )
+    task = asyncio.create_task(
+        run_process([sys.executable, "-c", child, str(started), str(completed)])
+    )
+    with fail_after(5):
+        # The marker synchronizes with the child process, which cannot set an Event.
+        while not started.exists():  # noqa: ASYNC110
+            await sleep(0.01)
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert not completed.exists()
 
 
 async def test_run_process_checked() -> None:
