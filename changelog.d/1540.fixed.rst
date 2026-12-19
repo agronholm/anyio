@@ -1,0 +1,3 @@
+Fixed ``connect_tcp()`` silently returning a plaintext stream when ``tls_hostname``
+was an empty string without ``tls=True`` or an ``ssl_context``; it now raises
+``ValueError`` before connecting.

@@ -189,6 +189,12 @@ async def connect_tcp(
     :raises ConnectionFailed: if the connection fails
 
     """
+    if tls_hostname == "" and not tls and not ssl_context:
+        raise ValueError(
+            "tls_hostname must not be empty; pass None to connect without TLS, "
+            "or a host name to enable TLS"
+        )
+
     # Placed here due to https://github.com/python/mypy/issues/7057
     connected_stream: SocketStream | None = None
 
