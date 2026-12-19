@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from _pytest.fixtures import SubRequest
@@ -103,6 +104,16 @@ class TestFileWriteStream:
             await stream.send(b"lo")
 
         assert file_path.read_text() == "Hello"
+
+    async def test_write_partial(self) -> None:
+        class ShortWriteFile(BytesIO):
+            def write(self, data: Any) -> int:
+                return super().write(bytes(data)[:2])
+
+        file = ShortWriteFile()
+        async with FileWriteStream(file) as stream:
+            await stream.send(b"hello")
+            assert file.getvalue() == b"hello"
 
     async def test_append_file(self, file_path: Path) -> None:
         file_path.write_text("Hello")
