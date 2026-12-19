@@ -2653,6 +2653,14 @@ class AsyncIOBackend(AsyncBackend):
                 task = cast(asyncio.Task, current_task())
                 _task_states[task] = TaskState(None, scope)
                 scope._tasks.add(task)
+                # Restart the cancellation effort if the scope or a parent was cancelled
+                # before this task joined it, as the delivery may have already stopped
+                if scope._cancel_called:
+                    if scope._cancel_handle is None:
+                        scope._deliver_cancellation(scope)
+                else:
+                    scope._restart_cancellation_in_parent()
+
             try:
                 return await func(*args)
             except CancelledError as exc:
