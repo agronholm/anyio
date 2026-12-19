@@ -155,8 +155,24 @@ class FileWriteStream(_BaseFileStream, ByteSendStream):
 
     async def send(self, item: bytes) -> None:
         try:
-            await to_thread.run_sync(self._file.write, item)
+            await to_thread.run_sync(self._write_all, item)
         except ValueError:
             raise ClosedResourceError from None
         except OSError as exc:
             raise BrokenResourceError from exc
+
+    def _write_all(self, item: bytes) -> None:
+        # A raw (unbuffered) file may accept only part of the data in a
+        # single write() call, so keep writing until everything is sent.
+        view = memoryview(item)
+        while True:
+            written = self._file.write(view)
+            if not written:
+                if view:
+                    raise OSError("file write made no progress")
+
+                break
+
+            view = view[written:]
+            if not view:
+                break
