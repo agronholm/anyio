@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 from _pytest.fixtures import SubRequest
@@ -12,6 +12,8 @@ from anyio import CancelScope, ClosedResourceError, EndOfStream, get_cancelled_e
 from anyio.streams.file import FileReadStream, FileStreamAttribute, FileWriteStream
 
 if TYPE_CHECKING:
+    from _typeshed import ReadableBuffer
+
     from anyio.abc import ByteReceiveStream
 
 
@@ -107,13 +109,27 @@ class TestFileWriteStream:
 
     async def test_write_partial(self) -> None:
         class ShortWriteFile(BytesIO):
-            def write(self, data: Any) -> int:
+            def write(self, data: ReadableBuffer) -> int:
                 return super().write(bytes(data)[:2])
 
         file = ShortWriteFile()
         async with FileWriteStream(file) as stream:
             await stream.send(b"hello")
             assert file.getvalue() == b"hello"
+
+    async def test_write_partial_cancelled(self) -> None:
+        class ShortWriteFile(BytesIO):
+            def write(self, data: ReadableBuffer) -> int:
+                return super().write(bytes(data)[:2])
+
+        file = ShortWriteFile()
+        async with FileWriteStream(file) as stream:
+            with CancelScope() as scope:
+                scope.cancel()
+                with pytest.raises(get_cancelled_exc_class()):
+                    await stream.send(b"hello")
+
+            assert file.getvalue() == b""
 
     async def test_append_file(self, file_path: Path) -> None:
         file_path.write_text("Hello")
