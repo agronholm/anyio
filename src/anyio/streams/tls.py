@@ -101,6 +101,7 @@ class TLSStream(ByteStream):
         hostname: str | None = None,
         ssl_context: ssl.SSLContext | None = None,
         standard_compatible: bool = True,
+        session: ssl.SSLSession | None = None,
     ) -> TLSStream:
         """
         Wrap an existing stream with Transport Layer Security.
@@ -118,6 +119,9 @@ class TLSStream(ByteStream):
         :param standard_compatible: if ``False``, skip the closing handshake when
             closing the connection, and don't raise an exception if the peer does the
             same
+        :param session: client-side TLS session to attempt to resume, obtained from a
+            previous connection to the same target host using the same SSL context (a
+            resumed handshake may skip certificate and hostname verification)
         :raises ~ssl.SSLError: if the TLS handshake fails
 
         """
@@ -154,6 +158,7 @@ class TLSStream(ByteStream):
                 bio_out,
                 server_side=server_side,
                 server_hostname=server_hostname,
+                session=session,
             )
         else:
             ssl_object = await to_thread.run_sync(
@@ -162,7 +167,7 @@ class TLSStream(ByteStream):
                 bio_out,
                 server_side,
                 server_hostname,
-                None,
+                session,
             )
 
         wrapper = cls(
