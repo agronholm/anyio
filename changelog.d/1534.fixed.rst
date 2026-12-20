@@ -1,0 +1,1 @@
+Fixed the asyncio pytest runner to log exceptions reported during shutdown instead of losing them.

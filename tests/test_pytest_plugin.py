@@ -956,3 +956,41 @@ def test_plugin_loads_with_filterwarnings_error(testdir: Pytester) -> None:
 
     result = testdir.runpytest_subprocess(*pytest_args)
     result.assert_outcomes(passed=1)
+
+
+def test_runner_shutdown_log_exceptions(testdir: Pytester) -> None:
+    """
+    Test that errors reported during asyncio test runner shutdown are logged
+    instead of being silently lost (See: #1534).
+    """
+    testdir.makepyfile(
+        """
+        import asyncio
+        import pytest
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+        async def leaves_a_failing_task():
+            async def stubborn():
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    raise ValueError("lost")
+            asyncio.create_task(stubborn())
+            await asyncio.sleep(0)
+
+        @pytest.mark.anyio
+        async def test_under_anyio():
+            await leaves_a_failing_task()
+        """
+    )
+
+    result = testdir.runpytest(
+        *pytest_args, "-o", "log_cli=true", "-o", "log_cli_level=ERROR"
+    )
+    result.assert_outcomes(passed=1, failed=0)
+    result.stdout.fnmatch_lines(
+        ["*unhandled exception during asyncio.run() shutdown*", "*ValueError: lost*"]
+    )
