@@ -1,0 +1,1 @@
+Fixed :class:`~anyio.SpooledTemporaryFile` overwriting the start of the buffered data when a rollover failed (for example because the temporary directory was unwritable or the process was out of file descriptors): the in-memory buffer is now left untouched, so the next write retries the rollover and keeps everything written so far.
