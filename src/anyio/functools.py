@@ -197,16 +197,26 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
             # Check if another task filled the cache while we acquired the lock
             if (cached_value := cache_entry[key][0]) is initial_missing:
                 self._misses += 1
-                if self._maxsize is not None and self._currsize >= self._maxsize:
-                    cache_entry.popitem(last=False)
-                else:
-                    self._currsize += 1
-
                 value = await self.__wrapped__(*args, **kwargs)
                 expires_at = (
                     current_time() + self._ttl if self._ttl is not None else None
                 )
                 cache_entry[key] = value, None, expires_at
+                cache_entry.move_to_end(key)
+                self._currsize += 1
+
+                # Evict the least recently used completed entries if the cache is
+                # now over capacity. Entries still being computed by other tasks
+                # (with a lock) are never evicted, and a failed computation above
+                # leaves both the cache contents and the size accounting untouched.
+                while self._maxsize is not None and self._currsize > self._maxsize:
+                    for evict_key, (_, evict_lock, _) in cache_entry.items():
+                        if evict_lock is None:
+                            del cache_entry[evict_key]
+                            self._currsize -= 1
+                            break
+                    else:
+                        break
             else:
                 # Another task filled the cache while we were waiting for the lock
                 self._hits += 1
