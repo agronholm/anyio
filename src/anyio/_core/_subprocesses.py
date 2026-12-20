@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterable, Iterable, Mapping, Sequence
-from contextlib import suppress
 from io import BytesIO
 from os import PathLike
 from subprocess import PIPE, CalledProcessError, CompletedProcess
@@ -9,6 +8,7 @@ from typing import IO, Any, TypeAlias, cast
 
 from ..abc import Process  # noqa: TC001
 from ._eventloop import get_async_backend, get_cancelled_exc_class
+from ._resources import aclose_forcefully
 from ._tasks import create_task_group
 
 StrOrBytesPath: TypeAlias = str | bytes | PathLike[str] | PathLike[bytes]
@@ -83,7 +83,7 @@ async def run_process(
     if stdin is not None and input is not None:
         raise ValueError("only one of stdin and input is allowed")
 
-    async with await open_process(
+    process = await open_process(
         command,
         stdin=PIPE if input else stdin,
         stdout=stdout,
@@ -98,27 +98,31 @@ async def run_process(
         group=group,
         extra_groups=extra_groups,
         umask=umask,
-    ) as process:
-        stream_contents: list[bytes | None] = [None, None]
-        try:
-            async with create_task_group() as tg:
-                if process.stdout:
-                    tg.start_soon(drain_stream, process.stdout, 0)
+    )
+    stream_contents: list[bytes | None] = [None, None]
+    cancelled = False
+    try:
+        async with create_task_group() as tg:
+            if process.stdout:
+                tg.start_soon(drain_stream, process.stdout, 0)
 
-                if process.stderr:
-                    tg.start_soon(drain_stream, process.stderr, 1)
+            if process.stderr:
+                tg.start_soon(drain_stream, process.stderr, 1)
 
-                if process.stdin and input:
-                    await process.stdin.send(input)
-                    await process.stdin.aclose()
+            if process.stdin and input:
+                await process.stdin.send(input)
+                await process.stdin.aclose()
 
-                await process.wait()
-        except get_cancelled_exc_class():
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-
-            raise
+            await process.wait()
+    except get_cancelled_exc_class():
+        cancelled = True
+        raise
+    finally:
+        if cancelled:
+            # Native asyncio cancellation may already have been delivered.
+            await aclose_forcefully(process)
+        else:
+            await process.aclose()
 
     output, errors = stream_contents
     if check and process.returncode != 0:

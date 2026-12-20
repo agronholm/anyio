@@ -79,8 +79,8 @@ async def test_run_process_native_cancellation(tmp_path: Path) -> None:
         while not started.exists():  # noqa: ASYNC110
             await sleep(0.01)
 
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
+        task.cancel("stop subprocess")
+        with pytest.raises(asyncio.CancelledError, match="^stop subprocess$"):
             await task
 
     assert not completed.exists()
