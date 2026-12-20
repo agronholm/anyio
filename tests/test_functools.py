@@ -196,6 +196,27 @@ class TestAsyncLRUCache:
         assert statistics.hits == 3
         assert statistics.misses == 5
 
+    async def test_failed_call_does_not_evict(self) -> None:
+        calls: list[int] = []
+
+        @lru_cache(maxsize=2)
+        async def func(x: int) -> int:
+            await checkpoint()
+            calls.append(x)
+            if x == 2:
+                raise ValueError
+
+            return x
+
+        assert await func(0) == 0
+        assert await func(1) == 1
+        with pytest.raises(ValueError):
+            await func(2)
+
+        # The failed call must not have evicted the least recently used entry
+        assert await func(0) == 0
+        assert calls == [0, 1, 2]
+
     async def test_concurrent_access(self) -> None:
         @lru_cache
         async def func(x: int) -> int:
