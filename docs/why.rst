@@ -367,16 +367,6 @@ method pairs with a single method where you write your logic just like with
 
 .. _Trio: https://github.com/python-trio/trio
 
-Asynchronous functools
-----------------------
-
-The :mod:`functools` module does not support coroutine functions, so AnyIO offers its
-own version that does. See :ref:`async-functools` for the list of implemented functions.
-
-Asynchronous itertools
-----------------------
-
-The :mod:`itertools` module does not support asynchronous iterables, so AnyIO offers its
 Asynchronous functools and itertools
 ------------------------------------
 
