@@ -33,10 +33,6 @@ task group and prevent it from exiting.
 As for tasks signalling readiness, :ref:`here <start_initialize>` is an example of waiting until a child task is
 ready.
 
-.. note:: In all fairness, AnyIO's task groups have their own ergonomics issues, like the inability to retrieve the
-    tasks' return values and not being easily able to cancel individual tasks. This is something that
-    `#890 <https://github.com/agronholm/anyio/pull/890>`_ aims to rectify.
-
 Design problems with cancellation
 +++++++++++++++++++++++++++++++++
 
