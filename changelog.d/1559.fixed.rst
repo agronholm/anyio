@@ -1,1 +1,0 @@
-Fixed malformed section markup and restored the missing description for asynchronous itertools in the documentation
