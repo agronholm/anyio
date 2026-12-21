@@ -1,0 +1,2 @@
+Fixed ``to_process.run_sync()`` worker startup when a module launched with ``python -m``
+uses relative imports.

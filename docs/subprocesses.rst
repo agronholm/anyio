@@ -72,7 +72,8 @@ Other considerations:
   process will be killed
 * The worker process imports the parent's ``__main__`` module, so guarding for any
   import time side effects using ``if __name__ == '__main__':`` is required to avoid
-  infinite recursion
+  infinite recursion. For a module in a package started with ``python -m``, the worker
+  loads the module by name, importing its parent package so that relative imports work.
 * ``sys.stdin`` and ``sys.stdout``, ``sys.stderr`` are redirected to ``/dev/null`` so
   :func:`print` and :func:`input` won't work
 * Worker processes terminate after 5 minutes of inactivity, or when the event loop is
