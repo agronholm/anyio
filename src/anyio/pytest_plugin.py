@@ -77,8 +77,10 @@ def get_runner(
         _runner_leases -= 1
         if not _runner_leases:
             assert _runner_stack is not None
-            _runner_stack.close()
-            _runner_stack = _current_runner = None
+            try:
+                _runner_stack.close()
+            finally:
+                _runner_stack = _current_runner = None
 
 
 @contextmanager
