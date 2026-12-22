@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from io import BytesIO
+
 import pytest
 
 from anyio import (
@@ -7,6 +9,7 @@ from anyio import (
     DelimiterNotFound,
     EndOfStream,
     IncompleteRead,
+    aclose_forcefully,
     create_memory_object_stream,
 )
 from anyio.abc import ObjectStream, ObjectStreamConnectable
@@ -15,6 +18,7 @@ from anyio.streams.buffered import (
     BufferedByteStream,
     BufferedConnectable,
 )
+from anyio.streams.file import FileReadStream
 from anyio.streams.stapled import StapledObjectStream
 
 
@@ -77,6 +81,14 @@ async def test_receive_closed_with_buffer(
         await buffered_stream.aclose()
         with pytest.raises(ClosedResourceError):
             await getattr(buffered_stream, method)(*args)
+
+
+async def test_aclose_forcefully_marks_closed() -> None:
+    buffered_stream = BufferedByteReceiveStream(FileReadStream(BytesIO(b"")))
+    buffered_stream.feed_data(b"abcd")
+    await aclose_forcefully(buffered_stream)
+    with pytest.raises(ClosedResourceError):
+        await buffered_stream.receive(2)
 
 
 async def test_receive_until() -> None:
