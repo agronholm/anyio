@@ -279,6 +279,7 @@ class TestTCPStream:
             local_host="localhost", family=family
         ) as multi:
             listener = multi.listeners[0]
+            assert isinstance(listener, SocketListener)
             port = listener.extra(SocketAttribute.local_port)
             async with await connect_tcp("localhost", port) as client:
                 assert not client._transport.is_reading()  # type: ignore[attr-defined]
