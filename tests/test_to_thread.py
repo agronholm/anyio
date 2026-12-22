@@ -206,52 +206,23 @@ def test_asyncio_worker_pool_after_main_thread_exits() -> None:
     assert process.stdout == "0\n"
 
 
-@pytest.mark.parametrize("close_loop", [False, True])
-@pytest.mark.parametrize("busy_worker", [False, True])
-def test_asyncio_worker_pool_interpreter_shutdown(
-    close_loop: bool, busy_worker: bool
-) -> None:
-    script = dedent(f"""
-        import asyncio
+def test_asyncio_abandoned_worker_interpreter_shutdown() -> None:
+    script = dedent("""
         import threading
-        from anyio import to_thread
-        from anyio._backends import _asyncio
-
-        _asyncio._threadpool = _asyncio.WorkerThreadPool(max_idle_time=60)
-        release_worker = threading.Event()
-
-        def worker():
-            assert not threading.current_thread().daemon
-            if {busy_worker!r}:
-                loop.call_soon_threadsafe(loop.stop)
-                assert release_worker.wait(5)
-            print("worker finished", flush=True)
+        import anyio
+        from anyio import from_thread, to_thread
 
         async def main():
-            await to_thread.run_sync(worker)
-            loop.stop()
-            await asyncio.Event().wait()
+            with anyio.CancelScope() as scope:
+                def worker():
+                    from_thread.run_sync(scope.cancel)
+                    threading.Event().wait()
 
-        loop = asyncio.new_event_loop()
-        task = loop.create_task(main())
-        loop.run_forever()
-        assert not task.done()
-        if {close_loop!r}:
-            loop.close()
+                await to_thread.run_sync(worker, abandon_on_cancel=True)
 
-        # This runs before AnyIO's shutdown callback, releasing a busy job only
-        # once interpreter shutdown has started.
-        threading._register_atexit(release_worker.set)
+        anyio.run(main)
     """)
-    process = subprocess.run(
-        [sys.executable, "-c", script],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    assert process.stdout == "worker finished\n"
-    assert "Exception in thread" not in process.stderr
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=10)
 
 
 @pytest.mark.parametrize("anyio_backend", asyncio_params)

@@ -16,7 +16,7 @@ it only provides a very narrow API that severely limits its usefulness.
 
 First and foremost, the :class:`asyncio.TaskGroup` class does not offer any way to cancel, or even list all of the
 contained tasks, so in order to do that, you would still have to keep track of any tasks you create. This also makes it
-problematic to pass the task group to a child tasks, as tracking the tasks becomes a lot more tedious in such cases.
+problematic to pass the task group to child tasks, as tracking the tasks becomes a lot more tedious in such cases.
 
 Secondly, while AnyIO (and Trio_) has long provided a way to wait until a newly launched task signals readiness,
 :class:`asyncio.TaskGroup` still does not provide any such mechanism, leaving users to devise their own, often
@@ -32,10 +32,6 @@ task group and prevent it from exiting.
 
 As for tasks signalling readiness, :ref:`here <start_initialize>` is an example of waiting until a child task is
 ready.
-
-.. note:: In all fairness, AnyIO's task groups have their own ergonomics issues, like the inability to retrieve the
-    tasks' return values and not being easily able to cancel individual tasks. This is something that
-    `#890 <https://github.com/agronholm/anyio/pull/890>`_ aims to rectify.
 
 Design problems with cancellation
 +++++++++++++++++++++++++++++++++
@@ -367,16 +363,6 @@ method pairs with a single method where you write your logic just like with
 
 .. _Trio: https://github.com/python-trio/trio
 
-Asynchronous functools
-----------------------
-
-The :mod:`functools` module does not support coroutine functions, so AnyIO offers its
-own version that does. See :ref:`async-functools` for the list of implemented functions.
-
-Asynchronous itertools
-----------------------
-
-The :mod:`itertools` module does not support asynchronous iterables, so AnyIO offers its
 Asynchronous functools and itertools
 ------------------------------------
 
