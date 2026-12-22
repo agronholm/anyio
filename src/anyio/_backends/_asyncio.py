@@ -2627,12 +2627,15 @@ class AsyncIOBackend(AsyncBackend):
                     worker_scope = scope._parent_scope
 
                 future = _threadpool.submit(context, func, args, worker_scope)
-                if abandon_on_cancel:
-                    return await future
-
                 try:
+                    if abandon_on_cancel:
+                        return await future
+
                     return await asyncio.shield(future)
                 except CancelledError:
+                    if abandon_on_cancel:
+                        raise
+
                     # Native task cancellation bypasses the cancel scope shield.
                     # Keep the limiter token until the worker finishes, even if
                     # the caller cancels again while we are waiting.
@@ -2646,6 +2649,9 @@ class AsyncIOBackend(AsyncBackend):
                         future.exception()  # Retrieve any worker error before propagating cancellation.
 
                     raise
+                finally:
+                    # Break the cycle through the worker exception's traceback.
+                    del future
 
     @classmethod
     def check_cancelled(cls) -> None:
