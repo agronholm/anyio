@@ -273,6 +273,26 @@ class TestTCPStream:
 
             assert not stream._transport.is_reading()  # type: ignore[attr-defined]
 
+    @pytest.mark.parametrize("anyio_backend", asyncio_params)
+    async def test_initial_reading_paused(self, family: AnyIPAddressFamily) -> None:
+        async with await create_tcp_listener(
+            local_host="localhost", family=family
+        ) as multi:
+            listener = multi.listeners[0]
+            port = listener.extra(SocketAttribute.local_port)
+            async with await connect_tcp("localhost", port) as client:
+                assert not client._transport.is_reading()  # type: ignore[attr-defined]
+                async with await listener.accept() as accepted:
+                    assert not accepted._transport.is_reading()  # type: ignore[attr-defined]
+
+            sock = socket.socket(family, socket.SOCK_STREAM)
+            sock.connect(("localhost", port))
+            async with (
+                await SocketStream.from_socket(sock) as wrapped,
+                await listener.accept(),
+            ):
+                assert not wrapped._transport.is_reading()  # type: ignore[attr-defined]
+
     async def test_cancelled_send_does_not_send_the_next_one(
         self, server_sock: socket.socket, server_addr: tuple[str, int]
     ) -> None:
