@@ -310,13 +310,15 @@ def lru_cache(
     An asynchronous version of :func:`functools.lru_cache`.
 
     If a synchronous function is passed, the standard library
-    :func:`functools.lru_cache` is applied instead.
+    :func:`functools.lru_cache` is applied instead, with only ``maxsize`` and ``typed``.
+    In particular, ``ttl`` does not expire entries for synchronous functions.
 
     :param always_checkpoint: if ``True``, every call to the cached function will be
         guaranteed to yield control to the event loop at least once
     :param ttl: time in seconds after which to invalidate cache entries
 
-    .. note:: Caches and locks are managed on a per-event loop basis.
+    .. note:: For asynchronous functions, caches and locks are managed separately
+       for each event loop.
 
     """
     if func is None:
