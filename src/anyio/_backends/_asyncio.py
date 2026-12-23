@@ -1284,6 +1284,7 @@ class SocketStream(abc.SocketStream):
         self._receive_guard = ResourceGuard("reading from")
         self._send_guard = ResourceGuard("writing to")
         self._closed = False
+        self._transport.pause_reading()
 
     @property
     def _raw_socket(self) -> socket.socket:
@@ -2787,7 +2788,6 @@ class AsyncIOBackend(AsyncBackend):
         transport, protocol = await get_running_loop().create_connection(
             StreamProtocol, host, port, local_addr=local_address
         )
-        transport.pause_reading()
         return SocketStream(transport, protocol)
 
     @classmethod
