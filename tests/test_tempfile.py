@@ -130,6 +130,23 @@ class TestSpooledTemporaryFile:
                 await stf.writelines([b"1234567890123456"])
                 assert rollover_called
 
+    async def test_failed_rollover_keeps_data_and_retries(self) -> None:
+        """A failed rollover must not rewind the buffer or mark the file as rolled."""
+        async with SpooledTemporaryFile[bytes](max_size=10) as stf:
+            await stf.write(b"0123456789")
+            with patch(
+                "anyio._core._tempfile.tempfile.TemporaryFile",
+                side_effect=OSError("no space left"),
+            ):
+                with pytest.raises(OSError, match="no space left"):
+                    await stf.write(b"X")
+
+            # The buffer was not rewound, so the next write retries the rollover
+            # and keeps everything written so far.
+            await stf.write(b"Y")
+            await stf.seek(0)
+            assert await stf.read() == b"0123456789XY"
+
     async def test_rollover_preserves_position(self) -> None:
         """Rollover preserves the position of a partially read file."""
         async with SpooledTemporaryFile[bytes](max_size=1024) as stf:

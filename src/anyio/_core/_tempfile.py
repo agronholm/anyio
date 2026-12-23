@@ -325,13 +325,16 @@ class SpooledTemporaryFile(AsyncFile[AnyStr]):
 
         await checkpoint_if_cancelled()
         with CancelScope(shield=True):
-            self._rolled = True
             buffer = self._fp
             position = buffer.tell()
-            buffer.seek(0)
-            self._fp = await to_thread.run_sync(
+            # Create the file before touching any state, so that a failure here
+            # leaves the in-memory buffer intact and the next write can retry.
+            new_fp = await to_thread.run_sync(
                 lambda: tempfile.TemporaryFile(**self._tempfile_params)
             )
+            self._rolled = True
+            self._fp = new_fp
+            buffer.seek(0)
             await self.write(buffer.read())
             await self.seek(position)
             buffer.close()
