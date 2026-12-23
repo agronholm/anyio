@@ -978,6 +978,7 @@ def test_runner_shutdown_log_exceptions(testdir: Pytester) -> None:
                     await asyncio.sleep(10)
                 except asyncio.CancelledError:
                     raise ValueError("lost")
+
             asyncio.create_task(stubborn())
             await asyncio.sleep(0)
 
