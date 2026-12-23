@@ -1,0 +1,2 @@
+Fixed ``from_thread.run()`` not being cancelled on the asyncio backend when the worker
+thread called it after the enclosing cancel scope, or one of its parents, was cancelled
