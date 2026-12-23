@@ -198,6 +198,12 @@ used, a separate test runner is created for each matching test. Conversely, if e
 async fixture, scoped higher than ``function``, is shared across all tests, only one
 test runner will be created during the test session.
 
+On asyncio, exceptions raised outside of the running test or fixture (e.g. in event loop
+callbacks, or in leftover tasks or async generators when the test runner is shut down)
+are raised from the test or fixture that was running or being torn down at the time. If
+another exception is already being raised when the test runner is shut down, they are
+logged instead.
+
 Context variable propagation
 ++++++++++++++++++++++++++++
 

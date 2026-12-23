@@ -958,40 +958,81 @@ def test_plugin_loads_with_filterwarnings_error(testdir: Pytester) -> None:
     result.assert_outcomes(passed=1)
 
 
-def test_runner_shutdown_log_exceptions(testdir: Pytester) -> None:
+def test_asyncio_runner_shutdown_exception(testdir: Pytester) -> None:
     """
-    Test that errors reported during asyncio test runner shutdown are logged
-    instead of being silently lost (See: #1534).
+    Test that exceptions reported during the shutdown of the asyncio test runner are
+    raised, and don't affect the following tests. Regression test for #1534.
     """
     testdir.makepyfile(
         """
         import asyncio
+
         import pytest
+
+        pytestmark = pytest.mark.anyio
+
 
         @pytest.fixture
         def anyio_backend():
             return "asyncio"
 
-        async def leaves_a_failing_task():
-            async def stubborn():
-                try:
-                    await asyncio.sleep(10)
-                except asyncio.CancelledError:
-                    raise ValueError("lost")
 
-            asyncio.create_task(stubborn())
+        async def fail_on_cancel():
+            try:
+                await asyncio.sleep(10)
+            finally:
+                raise ValueError("shutdown error")
+
+
+        async def test_leftover_task():
+            asyncio.create_task(fail_on_cancel())
             await asyncio.sleep(0)
 
-        @pytest.mark.anyio
-        async def test_under_anyio():
-            await leaves_a_failing_task()
+
+        async def test_next():
+            pass
         """
     )
 
-    result = testdir.runpytest(
-        *pytest_args, "-o", "log_cli=true", "-o", "log_cli_level=ERROR"
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*ValueError: shutdown error"])
+
+
+def test_asyncio_runner_shutdown_exception_after_skip(
+    testdir: Pytester, caplog: LogCaptureFixture
+) -> None:
+    """
+    Test that exceptions reported during the shutdown of the asyncio test runner are
+    logged if raising them would mask the outcome of the test.
+    """
+    testdir.makepyfile(
+        """
+        import asyncio
+
+        import pytest
+
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+
+        async def fail_on_cancel():
+            try:
+                await asyncio.sleep(10)
+            finally:
+                raise ValueError("shutdown error")
+
+
+        @pytest.mark.anyio
+        async def test_skip():
+            asyncio.create_task(fail_on_cancel())
+            await asyncio.sleep(0)
+            pytest.skip()
+        """
     )
-    result.assert_outcomes(passed=1, failed=0)
-    result.stdout.fnmatch_lines(
-        ["*unhandled exception during asyncio.run() shutdown*", "*ValueError: lost*"]
-    )
+
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(skipped=1)
+    assert caplog.messages == ["Unhandled exception in the test runner"]

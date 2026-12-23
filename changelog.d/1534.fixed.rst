@@ -1,1 +1,2 @@
-Fixed the asyncio pytest runner to log exceptions reported during shutdown instead of losing them.
+Fixed the pytest plugin discarding exceptions reported during the shutdown of the asyncio
+test runner (e.g. from leftover tasks or async generators) instead of raising them

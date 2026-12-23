@@ -22,6 +22,8 @@ from ._core._eventloop import (
 from ._core._exceptions import iterate_exceptions
 
 if TYPE_CHECKING:
+    from types import TracebackType
+
     from .abc import TestRunner
 
 
@@ -51,6 +53,21 @@ def extract_backend_and_options(backend: object) -> tuple[str, dict[str, Any]]:
     raise TypeError("anyio_backend must be either a string or tuple of (string, dict)")
 
 
+def _release_runner(
+    exc_type: type[BaseException] | None,
+    exc_val: BaseException | None,
+    exc_tb: TracebackType | None,
+) -> None:
+    global _current_runner, _runner_leases, _runner_stack
+    _runner_leases -= 1
+    if not _runner_leases:
+        assert _runner_stack is not None
+        try:
+            _runner_stack.__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            _runner_stack = _current_runner = None
+
+
 @contextmanager
 def get_runner(
     backend_name: str, backend_options: dict[str, Any]
@@ -71,14 +88,9 @@ def get_runner(
         )
 
     _runner_leases += 1
-    try:
+    with ExitStack() as stack:
+        stack.push(_release_runner)
         yield _current_runner
-    finally:
-        _runner_leases -= 1
-        if not _runner_leases:
-            assert _runner_stack is not None
-            _runner_stack.close()
-            _runner_stack = _current_runner = None
 
 
 @contextmanager

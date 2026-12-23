@@ -2295,13 +2295,11 @@ class TestRunner(abc.TestRunner):
                 loop_factory = winloop.new_event_loop
 
         self._runner = Runner(debug=debug, loop_factory=loop_factory)
-        self._correct_exceptions = False
         self._exceptions: list[BaseException] = []
         self._runner_task: asyncio.Task | None = None
 
     def __enter__(self) -> Self:
         self._runner.__enter__()
-        self._correct_exceptions = True
         self.get_loop().set_exception_handler(self._exception_handler)
         return self
 
@@ -2311,8 +2309,23 @@ class TestRunner(abc.TestRunner):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
-        self._correct_exceptions = False
+        loop = self.get_loop()
         self._runner.__exit__(exc_type, exc_val, exc_tb)
+
+        # Exceptions reported after this point can no longer be raised, so let the
+        # default exception handler log them
+        loop.set_exception_handler(None)
+        if exc_val is None:
+            self._raise_async_exceptions()
+        else:
+            # Don't mask the exception that is already being raised
+            for exc in self._exceptions:
+                loop.call_exception_handler(
+                    {
+                        "message": "Unhandled exception in the test runner",
+                        "exception": exc,
+                    }
+                )
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()
@@ -2327,7 +2340,7 @@ class TestRunner(abc.TestRunner):
     def _exception_handler(
         self, loop: asyncio.AbstractEventLoop, context: dict[str, Any]
     ) -> None:
-        if self._correct_exceptions and isinstance(context.get("exception"), Exception):
+        if isinstance(context.get("exception"), Exception):
             exception = context["exception"]
             if message := context.get("message"):
                 exception.add_note(message)
