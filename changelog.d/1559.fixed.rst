@@ -1,0 +1,1 @@
+Fixed the incomplete "Asynchronous functools and itertools" section in the "Why AnyIO?" page.

@@ -363,9 +363,52 @@ method pairs with a single method where you write your logic just like with
 
 .. _Trio: https://github.com/python-trio/trio
 
-Asynchronous functools and itertools
-------------------------------------
+Asynchronous functools
+----------------------
 
-The :mod:`functools` and :mod:`itertools` modules do not support coroutine functions,
-so AnyIO offers its own versions that do. See :ref:`async-functools` and
-:ref:`async-itertools`, respectively, for the list of implemented functions.
+Python's :mod:`functools` module was designed for synchronous code and has two
+limitations when writing async programs.
+
+:func:`functools.lru_cache` does not handle concurrent callers. If two tasks call a
+cached coroutine function simultaneously with the same arguments, both tasks will start
+separate executions instead of one waiting for the other's result. When both calls
+return, the second result silently overwrites the first in the cache.
+
+:func:`functools.reduce` does not accept async iterables or coroutine functions as its
+combining function, so an async data source (for example, a database cursor) cannot be
+folded without first collecting it into a list.
+
+:func:`anyio.functools.lru_cache` (and its zero-argument shorthand
+:func:`anyio.functools.cache`) uses a per-key :class:`~anyio.Lock` to serialise
+concurrent callers: the second task to request the same key waits for the first task's
+coroutine to finish and then reads the result from the cache without calling the
+function again. An optional ``ttl`` parameter makes entries expire after a set number of
+seconds. :func:`anyio.functools.reduce` accepts both regular and async iterables as
+input and requires its combining function to be a coroutine function.
+
+.. seealso:: :ref:`async-functools`
+
+Asynchronous itertools
+----------------------
+
+Python's :mod:`itertools` module was also designed for synchronous code and has two
+limitations when writing async programs.
+
+Its functions do not accept async iterables. If you have an async generator that yields
+items one at a time (a natural pattern when reading from a database or a network
+stream), you cannot pass it directly to, for example, :func:`itertools.islice` or
+:func:`itertools.chain`.
+
+Its functions that accept callables cannot accept coroutine functions. This affects the
+predicate for :func:`itertools.filterfalse` and :func:`itertools.takewhile`, the
+combining function for :func:`itertools.accumulate`, and the mapping function for
+:func:`itertools.starmap`, among others. Any asynchronous I/O inside such a callback
+(for example, a database lookup to decide whether to include an element) requires a
+workaround that defeats the purpose of using an iterable pipeline.
+
+The :mod:`anyio.itertools` module provides equivalents for all of these functions that
+accept both regular and async iterables as inputs and accept coroutine functions as
+their callable arguments. Each function also contains the necessary checkpoints to keep
+the event loop responsive when iterating over large sequences.
+
+.. seealso:: :ref:`async-itertools`
