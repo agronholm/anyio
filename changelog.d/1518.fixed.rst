@@ -1,0 +1,1 @@
+Fixed cancellation of ``run_process()`` leaving the child running when cancelled by a single native asyncio task cancellation.
