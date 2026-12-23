@@ -303,11 +303,12 @@ class TaskHandle(Generic[T_co, T_startval_co]):
         name: object,
         cancel_scope: CancelScope | None = None,
     ) -> None:
-        from ._synchronization import Event
-
+        backend = get_async_backend()
         self._coro = coro
-        self._cancel_scope = cancel_scope if cancel_scope is not None else CancelScope()
-        self._finished_event = Event()
+        self._cancel_scope = (
+            cancel_scope if cancel_scope is not None else backend.create_cancel_scope()
+        )
+        self._finished_event = backend.create_event()
         self._exception: BaseException | None = None
 
         if name is not None:
