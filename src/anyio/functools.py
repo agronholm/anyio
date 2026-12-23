@@ -35,6 +35,7 @@ from typing import (
 from weakref import WeakKeyDictionary
 
 from ._core._eventloop import current_time
+from ._core._exceptions import NoEventLoopError
 from ._core._synchronization import Lock
 from .lowlevel import RunVar, checkpoint
 
@@ -44,11 +45,9 @@ P = ParamSpec("P")
 
 
 class _LRUCacheState:
-    __slots__ = "hits", "misses", "pending", "values"
+    __slots__ = "pending", "values"
 
     def __init__(self) -> None:
-        self.hits = 0
-        self.misses = 0
         # Cached values and their expiration times, least recently used first
         self.values: OrderedDict[Hashable, tuple[Any, float | None]] = OrderedDict()
         # Locks of the calls whose values are still being computed
@@ -114,6 +113,8 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
         ttl: int | None,
     ):
         self.__wrapped__ = func
+        self._hits: int = 0
+        self._misses: int = 0
         self._maxsize = max(maxsize, 0) if maxsize is not None else None
         self._typed = typed
         self._always_checkpoint = always_checkpoint
@@ -134,16 +135,14 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
             return state
 
     def cache_info(self) -> AsyncCacheInfo:
-        """
-        Return the cache statistics for the current event loop.
+        # The cached values are per event loop, so outside one there are none
+        try:
+            currsize = len(self._state().values)
+        except NoEventLoopError:
+            currsize = 0
 
-        :raises NoEventLoopError: if no supported asynchronous event loop is running in
-            the current thread
-
-        """
-        state = self._state()
         return AsyncCacheInfo(
-            state.hits, state.misses, self._maxsize, len(state.values), self._ttl
+            self._hits, self._misses, self._maxsize, currsize, self._ttl
         )
 
     def cache_parameters(self) -> AsyncCacheParameters:
@@ -155,16 +154,8 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
         }
 
     def cache_clear(self) -> None:
-        """
-        Clear the cache and the cache statistics for the current event loop.
-
-        :raises NoEventLoopError: if no supported asynchronous event loop is running in
-            the current thread
-
-        """
-        state = self._state()
-        state.values.clear()
-        state.hits = state.misses = 0
+        self._state().values.clear()
+        self._hits = self._misses = 0
 
     async def __call__(self, *args: P.args, **kwargs: P.kwargs) -> T:
         state = self._state()
@@ -172,7 +163,7 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
         # Easy case first: if maxsize == 0, no caching is done
         if self._maxsize == 0:
             value = await self.__wrapped__(*args, **kwargs)
-            state.misses += 1
+            self._misses += 1
             return value
 
         # The key is constructed as a flat tuple to avoid memory overhead
@@ -190,7 +181,7 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
             value, expires_at = entry
             if expires_at is None or current_time() < expires_at:
                 # The value was already cached
-                state.hits += 1
+                self._hits += 1
                 state.values.move_to_end(key)
                 if self._always_checkpoint:
                     await checkpoint()
@@ -208,11 +199,11 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
             async with lock:
                 # Check if another task filled the cache while we were waiting
                 if (entry := state.values.get(key)) is not None:
-                    state.hits += 1
+                    self._hits += 1
                     state.values.move_to_end(key)
                     return cast(T, entry[0])
 
-                state.misses += 1
+                self._misses += 1
                 value = await self.__wrapped__(*args, **kwargs)
                 if self._maxsize is not None and len(state.values) >= self._maxsize:
                     state.values.popitem(last=False)
@@ -325,9 +316,7 @@ def lru_cache(
         guaranteed to yield control to the event loop at least once
     :param ttl: time in seconds after which to invalidate cache entries
 
-    .. note:: Caches, locks and cache statistics are managed on a per-event loop basis,
-        so ``cache_info()`` and ``cache_clear()`` raise :exc:`~anyio.NoEventLoopError` when
-        called outside of an event loop.
+    .. note:: Caches and locks are managed on a per-event loop basis.
 
     """
     if func is None:

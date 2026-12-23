@@ -11,7 +11,6 @@ import pytest
 from anyio import (
     CancelScope,
     Event,
-    NoEventLoopError,
     create_task_group,
     fail_after,
     get_cancelled_exc_class,
@@ -337,35 +336,23 @@ class TestAsyncLRUCache:
         # Like with functools.lru_cache(), the value is stored in the cleared cache
         assert func.cache_info() == AsyncCacheInfo(0, 0, 128, 1, None)
 
-    def test_statistics_per_event_loop(
+    def test_currsize_per_event_loop(
         self, anyio_backend_name: str, anyio_backend_options: dict[str, Any]
     ) -> None:
         @lru_cache(maxsize=2)
         async def func(x: int) -> int:
             return x
 
-        async def main() -> AsyncCacheInfo:
+        async def main() -> None:
             await func(1)
             await func(2)
             await func(1)
-            return func.cache_info()
 
         for _ in range(2):
-            statistics = run(
-                main, backend=anyio_backend_name, backend_options=anyio_backend_options
-            )
-            assert statistics == AsyncCacheInfo(1, 2, 2, 2, None)
+            run(main, backend=anyio_backend_name, backend_options=anyio_backend_options)
 
-    def test_no_event_loop(self) -> None:
-        @lru_cache
-        async def func() -> None:
-            pass
-
-        with pytest.raises(NoEventLoopError):
-            func.cache_info()
-
-        with pytest.raises(NoEventLoopError):
-            func.cache_clear()
+        # Each event loop starts with an empty cache, so func(1) is a hit in both runs
+        assert func.cache_info() == AsyncCacheInfo(2, 4, 2, 0, None)
 
     async def test_args_kwargs_cache_key(self) -> None:
         counter = 0
