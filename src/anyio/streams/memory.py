@@ -129,6 +129,23 @@ class MemoryObjectReceiveStream(ObjectReceiveStream[T_co], Generic[T_co]):
 
             try:
                 await receive_event.wait()
+            except BaseException:
+                # The sender may have handed an item to this receiver just before
+                # the task was cancelled. Re-deliver it to the next waiting
+                # receiver, or put it back at the front of the buffer.
+                if hasattr(receiver, "item"):
+                    item = receiver.item
+                    while self._state.waiting_receivers:
+                        other_event, other_receiver = (
+                            self._state.waiting_receivers.popitem(last=False)
+                        )
+                        if not other_receiver.task_info.has_pending_cancellation():
+                            other_receiver.item = item
+                            other_event.set()
+                            break
+                    else:
+                        self._state.buffer.appendleft(item)
+                raise
             finally:
                 self._state.waiting_receivers.pop(receive_event, None)
                 if self._waiters is not None:
