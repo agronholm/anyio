@@ -56,7 +56,7 @@ from typing import (
     TypeVar,
     cast,
 )
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
 from .. import (
     CapacityLimiterStatistics,
@@ -428,7 +428,10 @@ class CancelScope(BaseCancelScope):
                 continue
 
             should_retry = True
-            if task._must_cancel:  # type: ignore[attr-defined]
+            if (
+                task._must_cancel  # type: ignore[attr-defined]
+                or task in _shielded_checkpoint_tasks
+            ):
                 continue
 
             # The task is eligible for cancellation if it has started
@@ -572,6 +575,11 @@ class TaskState:
 
 
 _task_states: WeakKeyDictionary[asyncio.Task, TaskState] = WeakKeyDictionary()
+
+# Tasks currently suspended in AsyncIOBackend.cancel_shielded_checkpoint(). Cancel
+# scope delivery skips these (while still retrying), which is equivalent to wrapping
+# the checkpoint in CancelScope(shield=True) without creating and linking a scope.
+_shielded_checkpoint_tasks: WeakSet[asyncio.Task] = WeakSet()
 
 
 #
@@ -2267,6 +2275,9 @@ class AsyncIOTaskInfo(TaskInfo):
         ):
             return True
 
+        if task in _shielded_checkpoint_tasks:
+            return False
+
         if task_state := _task_states.get(task):
             if cancel_scope := task_state.cancel_scope:
                 return cancel_scope._effectively_cancelled
@@ -2545,8 +2556,12 @@ class AsyncIOBackend(AsyncBackend):
 
     @classmethod
     async def cancel_shielded_checkpoint(cls) -> None:
-        with CancelScope(shield=True):
+        task: asyncio.Task = current_task()  # type: ignore[assignment]
+        _shielded_checkpoint_tasks.add(task)
+        try:
             await sleep(0)
+        finally:
+            _shielded_checkpoint_tasks.discard(task)
 
     @classmethod
     async def sleep(cls, delay: float) -> None:
