@@ -18,7 +18,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import AbstractContextManager
-from contextvars import Context
+from contextvars import Context, copy_context
 from dataclasses import dataclass
 from functools import partial, wraps
 from io import IOBase
@@ -94,11 +94,7 @@ if TYPE_CHECKING:
 if sys.version_info < (3, 15):
     from typing_extensions import sentinel
 
-if sys.version_info >= (3, 11):
-    from typing import Self, TypeVarTuple, Unpack
-else:
-    from exceptiongroup import BaseExceptionGroup
-    from typing_extensions import Self, TypeVarTuple, Unpack
+from typing import Self, TypeVarTuple, Unpack
 
 T = TypeVar("T")
 T_Retval = TypeVar("T_Retval")
@@ -285,7 +281,7 @@ class TaskGroup(abc.TaskGroup):
     async def start(
         self,
         func: Callable[[Unpack[PosArgsT]], Coroutine[Any, Any, T_co]],
-        *args: Unpack[PosArgsT],
+        *args: *PosArgsT,
         name: object = None,
         return_handle: Literal[False, True] = False,
     ) -> Any:
@@ -463,9 +459,9 @@ class _TrioSocketMixin(Generic[T_SockAddr]):
         return self._trio_socket._sock  # type: ignore[attr-defined]
 
     async def aclose(self) -> None:
-        if self._trio_socket.fileno() >= 0:
-            self._closed = True
-            self._trio_socket.close()
+        self._closed = True
+        self._trio_socket.close()
+        await trio.lowlevel.checkpoint()
 
     def _convert_socket_error(self, exc: BaseException) -> NoReturn:
         if isinstance(exc, trio.ClosedResourceError):
@@ -548,7 +544,9 @@ class UNIXSocketStream(SocketStream, abc.UNIXSocketStream):
 
         return message, list(fds)
 
-    async def send_fds(self, message: bytes, fds: Collection[int | IOBase]) -> None:
+    async def send_fds(
+        self, message: bytes, fds: Collection[int | IOBase | socket.socket]
+    ) -> None:
         if not message:
             raise ValueError("message must not be empty")
         if not fds:
@@ -558,27 +556,23 @@ class UNIXSocketStream(SocketStream, abc.UNIXSocketStream):
         for fd in fds:
             if isinstance(fd, int):
                 filenos.append(fd)
-            elif isinstance(fd, IOBase):
+            elif isinstance(fd, (IOBase, socket.socket)):
                 filenos.append(fd.fileno())
 
         fdarray = array.array("i", filenos)
+        ancdata = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fdarray)]
+        view = memoryview(message)
         await trio.lowlevel.checkpoint()
         with self._send_guard:
-            while True:
+            while view:
                 try:
-                    await self._trio_socket.sendmsg(
-                        [message],
-                        [
-                            (
-                                socket.SOL_SOCKET,
-                                socket.SCM_RIGHTS,
-                                fdarray,
-                            )
-                        ],
-                    )
-                    break
+                    bytes_sent = await self._trio_socket.sendmsg([view], ancdata)
                 except BaseException as exc:
                     self._convert_socket_error(exc)
+                else:
+                    view = view[bytes_sent:]
+                    # The descriptors were sent with the first successful write.
+                    ancdata = []
 
 
 class TCPSocketListener(_TrioSocketMixin, abc.SocketListener):
@@ -1084,7 +1078,7 @@ class TrioBackend(AsyncBackend):
     def run(
         cls,
         func: Callable[[Unpack[PosArgsT]], Awaitable[T_Retval]],
-        args: tuple[Unpack[PosArgsT]],
+        args: tuple[*PosArgsT],
         kwargs: dict[str, Any],
         options: dict[str, Any],
     ) -> T_Retval:
@@ -1159,7 +1153,7 @@ class TrioBackend(AsyncBackend):
     async def run_sync_in_worker_thread(
         cls,
         func: Callable[[Unpack[PosArgsT]], T_Retval],
-        args: tuple[Unpack[PosArgsT]],
+        args: tuple[*PosArgsT],
         abandon_on_cancel: bool = False,
         limiter: BaseCapacityLimiter | None = None,
     ) -> T_Retval:
@@ -1182,7 +1176,7 @@ class TrioBackend(AsyncBackend):
     def run_async_from_thread(
         cls,
         func: Callable[[Unpack[PosArgsT]], Coroutine[Any, Any, T_co]],
-        args: tuple[Unpack[PosArgsT]],
+        args: tuple[*PosArgsT],
         token: object,
     ) -> T_co:
         trio_token = cast("trio.lowlevel.TrioToken | None", token)
@@ -1195,12 +1189,25 @@ class TrioBackend(AsyncBackend):
     def run_sync_from_thread(
         cls,
         func: Callable[[Unpack[PosArgsT]], T_Retval],
-        args: tuple[Unpack[PosArgsT]],
+        args: tuple[*PosArgsT],
         token: object,
     ) -> T_Retval:
         trio_token = cast("trio.lowlevel.TrioToken | None", token)
         try:
             return trio.from_thread.run_sync(func, *args, trio_token=trio_token)
+        except trio.RunFinishedError:
+            raise RunFinishedError from None
+
+    @classmethod
+    def try_run_sync_soon(
+        cls,
+        func: Callable[[Unpack[PosArgsT]], object],
+        args: tuple[*PosArgsT],
+        token: object,
+    ) -> None:
+        trio_token = cast("trio.lowlevel.TrioToken", token)
+        try:
+            trio_token.run_sync_soon(copy_context().run, func, *args)
         except trio.RunFinishedError:
             raise RunFinishedError from None
 
@@ -1221,7 +1228,10 @@ class TrioBackend(AsyncBackend):
             else:
                 return os.fsdecode(str_or_bytes)
 
-        if isinstance(command, (str, bytes, PathLike)):
+        if isinstance(command, PathLike):
+            command = [command]
+
+        if isinstance(command, (str, bytes)):
             process = await trio.lowlevel.open_process(
                 convert_item(command),
                 stdin=stdin,
@@ -1299,18 +1309,21 @@ class TrioBackend(AsyncBackend):
         reuse_port: bool,
     ) -> UDPSocket | ConnectedUDPSocket:
         trio_socket = trio.socket.socket(family=family, type=socket.SOCK_DGRAM)
+        try:
+            if reuse_port:
+                trio_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
 
-        if reuse_port:
-            trio_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            if local_address:
+                await trio_socket.bind(local_address)
 
-        if local_address:
-            await trio_socket.bind(local_address)
-
-        if remote_address:
-            await trio_socket.connect(remote_address)
-            return ConnectedUDPSocket(trio_socket)
-        else:
-            return UDPSocket(trio_socket)
+            if remote_address:
+                await trio_socket.connect(remote_address)
+                return ConnectedUDPSocket(trio_socket)
+            else:
+                return UDPSocket(trio_socket)
+        except BaseException:
+            trio_socket.close()
+            raise
 
     @classmethod
     @overload

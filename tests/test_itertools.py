@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+import math
 from collections.abc import (
     AsyncGenerator,
     AsyncIterable,
@@ -249,10 +251,11 @@ class TestChain:
             await anext(iterator)
 
     async def test_checkpoints_empty_inputs(self) -> None:
-        async def outer() -> AsyncIterator[Iterable[int] | AsyncIterable[int]]:
+        async def outer() -> AsyncIterator[Iterable[int]]:
             yield []
             yield ()
 
+        iterator: AsyncGenerator[int, None]
         for iterator in (
             chain(),
             chain.from_iterable([]),
@@ -279,7 +282,7 @@ class TestCombinations:
             await anext(iterator)
 
     async def test_edge_cases(self) -> None:
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (combinations([1, 2, 3], 0), [()]),
             (combinations([], 0), [()]),
             (combinations([1, 2], 3), []),
@@ -330,7 +333,7 @@ class TestCombinationsWithReplacement:
             (1, 2, 2),
             (2, 2, 2),
         ]
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (combinations_with_replacement([1, 2, 3], 0), [()]),
             (combinations_with_replacement([], 0), [()]),
             (combinations_with_replacement(aiter_from([]), 0), [()]),
@@ -363,7 +366,7 @@ class TestCombinationsWithReplacement:
 
 class TestCompress:
     async def test_basic_cases(self) -> None:
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (compress("ABCDEF", [1, 0, 1, 0, 1, 1]), ["A", "C", "E", "F"]),
             (compress(aiter_from("ABCD"), [0, 1, 0, 1]), ["B", "D"]),
             (compress("ABCD", aiter_from([1, 0, 1, 1])), ["A", "C", "D"]),
@@ -405,7 +408,7 @@ class TestCount:
 
 class TestCycle:
     async def test_iterable(self) -> None:
-        iterator = cast(AsyncGenerator[int, None], cycle([1, 2, 3]))
+        iterator = cycle([1, 2, 3])
         try:
             assert await anext(iterator) == 1
             assert await anext(iterator) == 2
@@ -417,7 +420,7 @@ class TestCycle:
             await iterator.aclose()
 
     async def test_asynciter(self) -> None:
-        iterator = cast(AsyncGenerator[int, None], cycle(aiter_from([1, 2])))
+        iterator = cycle(aiter_from([1, 2]))
         try:
             assert await anext(iterator) == 1
             assert await anext(iterator) == 2
@@ -438,7 +441,7 @@ class TestCycle:
             await assert_cancelled_on_first_next(iterator)
 
     async def test_checkpoints_replay(self) -> None:
-        iterator = cast(AsyncGenerator[int, None], cycle([1]))
+        iterator = cycle([1])
         try:
             assert await anext(iterator) == 1
             await assert_cancelled_on_first_next(iterator)
@@ -467,7 +470,7 @@ class TestDropwhile:
             await checkpoint()
             return value < 4
 
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (dropwhile(less_than_zero, [1, 2, 3]), [1, 2, 3]),
             (dropwhile(less_than_four, [1, 2, 3]), []),
             (dropwhile(less_than_zero, []), []),
@@ -513,7 +516,7 @@ class TestFilterfalse:
             await checkpoint()
             return True
 
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (filterfalse(always_false, [1, 2, 3]), [1, 2, 3]),
             (filterfalse(always_true, [1, 2, 3]), []),
             (filterfalse(always_false, []), []),
@@ -561,6 +564,53 @@ class TestGroupby:
         for iterator in (groupby([]), groupby(aiter_from([]))):
             assert await collect(iterator) == []
 
+    async def test_identical_keys_not_equal_to_themselves(self) -> None:
+        # itertools.groupby() checks identity before equality, so the same NaN
+        # object is a single group
+        data = [math.nan, math.nan, 1.0]
+        expected = [(k, list(g)) for k, g in itertools.groupby(data)]
+        assert expected == [(math.nan, [math.nan, math.nan]), (1.0, [1.0])]
+        assert await collect(groupby(data)) == expected
+
+    async def test_keys_with_inconsistent_equality(self) -> None:
+        # The key decides by equality only when the keys are distinct objects, and
+        # itertools.groupby() asks whether they are equal, not whether they differ
+        class Key:
+            def __eq__(self, other: object) -> bool:
+                return False
+
+            def __ne__(self, other: object) -> bool:
+                return False
+
+            __hash__ = object.__hash__
+
+        a, b = Key(), Key()
+        data = [a, a, b, b, a]
+        # Key never compares equal, so these list comparisons match keys by identity
+        expected = [(a, 2), (b, 2), (a, 1)]
+        assert [(k, len(list(g))) for k, g in itertools.groupby(data)] == expected
+        for iterator in (groupby(data), groupby(aiter_from(data))):
+            assert [(k, len(g)) for k, g in await collect(iterator)] == expected
+
+    async def test_group_key_on_the_left_of_the_comparison(self) -> None:
+        # itertools.groupby() evaluates group_key == next_key, so an asymmetric
+        # __eq__ must be called on the group's key
+        class Key:
+            def __init__(self, n: int) -> None:
+                self.n = n
+
+            def __eq__(self, other: object) -> bool:
+                assert isinstance(other, Key)
+                return self.n <= other.n
+
+            __hash__ = object.__hash__
+
+        data = [Key(1), Key(2), Key(3)]
+        expected = [(data[0], 3)]
+        assert [(k, len(list(g))) for k, g in itertools.groupby(data)] == expected
+        for iterator in (groupby(data), groupby(aiter_from(data))):
+            assert [(k, len(g)) for k, g in await collect(iterator)] == expected
+
     async def test_checkpoints_empty_inputs(self) -> None:
         iterator: AsyncIterator[tuple[int, list[int]]]
         for iterator in (groupby([]), groupby(aiter_from([]))):
@@ -569,7 +619,7 @@ class TestGroupby:
 
 class TestIslice:
     async def test_basic_slices(self) -> None:
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (islice([0, 1, 2, 3, 4], 3), [0, 1, 2]),
             (islice([0, 1, 2, 3, 4], None, 3), [0, 1, 2]),
             (islice([0, 1, 2, 3, 4], 1, 4), [1, 2, 3]),
@@ -656,6 +706,7 @@ class TestIslice:
             await anext(islice_any([1, 2, 3], 0, 2, "a"))
 
     async def test_checkpoints_empty_results(self) -> None:
+        iterator: AsyncGenerator[int, None]
         for iterator in (islice([1, 2, 3], 0), islice([], 3)):
             await assert_cancelled_on_first_next(iterator)
 
@@ -666,6 +717,7 @@ class TestPairwise:
             assert await collect(iterator) == [(1, 2), (2, 3), (3, 4)]
 
     async def test_empty_results(self) -> None:
+        iterator: AsyncGenerator[tuple[int, int], None]
         for iterator in (
             pairwise([]),
             pairwise([1]),
@@ -675,6 +727,7 @@ class TestPairwise:
             assert await collect(iterator) == []
 
     async def test_checkpoints_empty_results(self) -> None:
+        iterator: AsyncGenerator[tuple[int, int], None]
         for iterator in (
             pairwise([]),
             pairwise([1]),
@@ -761,8 +814,13 @@ class TestPermutations:
 
 
 class TestProduct:
+    async def test_zero_repeat_does_not_consume_iterables(self) -> None:
+        iterator = iter("AB")
+        assert await collect(product(iterator, repeat=0)) == [()]
+        assert next(iterator) == "A"
+
     async def test_basic_cases(self) -> None:
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (product("AB", "xy"), [("A", "x"), ("A", "y"), ("B", "x"), ("B", "y")]),
             (
                 product(range(2), repeat=3),
@@ -811,7 +869,7 @@ class TestProduct:
 
 class TestRepeat:
     async def test_infinite(self) -> None:
-        iterator = cast(AsyncGenerator[str, None], repeat("x"))
+        iterator = repeat("x")
         try:
             assert await anext(iterator) == "x"
             assert await anext(iterator) == "x"
@@ -820,7 +878,7 @@ class TestRepeat:
             await iterator.aclose()
 
     async def test_checkpoints(self) -> None:
-        iterator = cast(AsyncGenerator[str, None], repeat("x"))
+        iterator = repeat("x")
         try:
             await assert_cancelled_on_first_next(iterator)
         finally:
@@ -832,7 +890,7 @@ class TestRepeat:
                 return 2
 
         repeat_any = cast(Any, repeat)
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (repeat("x", 3), ["x", "x", "x"]),
             (repeat("x", 0), []),
             (repeat("x", -1), []),
@@ -873,7 +931,7 @@ class TestStarmap:
             yield a
             yield b
 
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (starmap(power, [(2, 5), (3, 2), (10, 3)]), [32, 9, 1000]),
             (starmap(add, outer()), [3, 7]),
             (starmap(multiply, [args_iterable(2, 5), args_iterable(3, 2)]), [10, 6]),
@@ -899,7 +957,7 @@ class TestTakewhile:
             await checkpoint()
             return value < 3
 
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (takewhile(less_than_five, [1, 4, 6, 3, 8]), [1, 4]),
             (takewhile(less_than_three, aiter_from([1, 2, 3, 1])), [1, 2]),
         ]
@@ -915,7 +973,7 @@ class TestTakewhile:
             await checkpoint()
             return value < 0
 
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (takewhile(less_than_four, [1, 2, 3]), [1, 2, 3]),
             (takewhile(less_than_zero, [1, 2, 3]), []),
             (takewhile(less_than_zero, []), []),
@@ -995,7 +1053,7 @@ class TestTee:
 
 class TestZipLongest:
     async def test_basic_cases(self) -> None:
-        cases = [
+        cases: list[tuple[AsyncIterator[object], object]] = [
             (
                 zip_longest("ABCD", "xy", fillvalue="-"),
                 [("A", "x"), ("B", "y"), ("C", "-"), ("D", "-")],

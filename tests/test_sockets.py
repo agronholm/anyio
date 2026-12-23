@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import asyncio
 import errno
 import gc
 import io
@@ -8,6 +9,7 @@ import os
 import platform
 import re
 import socket
+import stat
 import struct
 import sys
 import tempfile
@@ -44,12 +46,14 @@ from pytest_mock.plugin import MockerFixture
 from anyio import (
     BrokenResourceError,
     BusyResourceError,
+    CancelScope,
     ClosedResourceError,
     EndOfStream,
     Event,
     TCPConnectable,
     TypedAttributeLookupError,
     UNIXConnectable,
+    aclose_forcefully,
     as_connectable,
     connect_tcp,
     connect_unix,
@@ -61,6 +65,8 @@ from anyio import (
     create_unix_datagram_socket,
     create_unix_listener,
     fail_after,
+    get_available_backends,
+    get_cancelled_exc_class,
     getaddrinfo,
     getnameinfo,
     move_on_after,
@@ -71,6 +77,7 @@ from anyio import (
     wait_socket_readable,
     wait_socket_writable,
     wait_writable,
+    wrap_file,
 )
 from anyio._core._eventloop import get_async_backend
 from anyio.abc import (
@@ -91,9 +98,6 @@ from anyio.streams.stapled import MultiListener
 from anyio.streams.tls import TLSConnectable, TLSStream
 
 from .conftest import asyncio_params, no_other_refs
-
-if sys.version_info < (3, 11):
-    from exceptiongroup import ExceptionGroup
 
 if TYPE_CHECKING:
     from _typeshed import FileDescriptorLike
@@ -257,6 +261,17 @@ class TestTCPStream:
             )
             assert stream.extra(SocketAttribute.remote_address) == server_addr
             assert stream.extra(SocketAttribute.remote_port) == server_addr[1]
+
+    @pytest.mark.parametrize("anyio_backend", asyncio_params)
+    async def test_cancelled_receive_pauses_reading(
+        self, server_addr: tuple[str, int]
+    ) -> None:
+        async with await connect_tcp(*server_addr) as stream:
+            with CancelScope() as scope:
+                scope.cancel()
+                await stream.receive()
+
+            assert not stream._transport.is_reading()  # type: ignore[attr-defined]
 
     async def test_cancelled_send_does_not_send_the_next_one(
         self, server_sock: socket.socket, server_addr: tuple[str, int]
@@ -474,6 +489,30 @@ class TestTCPStream:
         server_sock.close()
         assert client_addr[0] == expected_client_addr
 
+    async def test_connect_tcp_closes_winner_on_outer_cancellation(
+        self, server_addr: tuple[str, int], monkeypatch: MonkeyPatch
+    ) -> None:
+        """
+        A connected stream must be closed if the enclosing cancel scope is cancelled
+        before the connection attempt task group exits.
+        """
+        backend = get_async_backend()
+        original_connect_tcp = backend.connect_tcp
+        streams: list[SocketStream] = []
+
+        async def connect_and_cancel(*args: Any) -> SocketStream:
+            streams.append(await original_connect_tcp(*args))
+            scope.cancel()
+            return streams[-1]
+
+        monkeypatch.setattr(backend, "connect_tcp", connect_and_cancel)
+        with CancelScope() as scope:
+            await connect_tcp(*server_addr)
+
+        assert scope.cancelled_caught
+        with pytest.raises(ClosedResourceError):
+            await streams[0].send(b"x")
+
     async def test_connect_tcp_with_local_port(
         self,
         server_sock: socket.socket,
@@ -592,11 +631,124 @@ class TestTCPStream:
                 with pytest.raises(ClosedResourceError):
                     await stream.receive()
 
+    async def test_close_during_send(self, server_addr: tuple[str, int]) -> None:
+        closed = False
+
+        async def interrupt() -> None:
+            nonlocal closed
+            await wait_all_tasks_blocked()
+            closed = True
+            await stream.aclose()
+
+        async with await connect_tcp(*server_addr) as stream:
+            raw_socket = stream.extra(SocketAttribute.raw_socket)
+            async with create_task_group() as tg:
+                tg.start_soon(interrupt)
+                with pytest.raises(ClosedResourceError):
+                    # Nothing reads from the server side, so this blocks once the
+                    # socket buffers fill up (how much they take varies by platform)
+                    while True:
+                        await stream.send(b"\0" * 1024 * 1024)
+                        assert not closed, "send() returned normally after aclose()"
+
+            assert raw_socket.fileno() == -1
+
+    async def test_reset_during_send(
+        self, family: AnyIPAddressFamily, request: FixtureRequest
+    ) -> None:
+        server_sock = socket.create_server(("localhost", 0), family=family)
+        request.addfinalizer(server_sock.close)
+        server_addr = server_sock.getsockname()[:2]
+        reset = False
+
+        async def interrupt() -> None:
+            nonlocal reset
+            await wait_all_tasks_blocked()
+            reset = True
+            client_sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            client_sock.close()
+
+        async with await connect_tcp(*server_addr) as stream:
+            client_sock, _ = server_sock.accept()
+            async with create_task_group() as tg:
+                tg.start_soon(interrupt)
+                with pytest.raises(BrokenResourceError) as exc_info:
+                    # Nothing reads from the peer, so this blocks once the socket
+                    # buffers fill up (how much they take varies by platform)
+                    while True:
+                        await stream.send(b"\0" * 1024 * 1024)
+                        assert not reset, "send() returned normally after reset"
+
+            assert exc_info.value.__cause__ is not None
+
+    async def test_aclose_forcefully(self, server_addr: tuple[str, int]) -> None:
+        stream = await connect_tcp(*server_addr)
+        sock = stream.extra(SocketAttribute.raw_socket)
+        await stream.send(b"x")
+        await aclose_forcefully(stream)
+        assert sock.fileno() == -1
+
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self, server_addr: tuple[str, int]
+    ) -> None:
+        stream = await connect_tcp(*server_addr)
+        raw_socket = stream.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(stream)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, server_addr: tuple[str, int]
+    ) -> None:
+        exc = None
+        stream = await connect_tcp(*server_addr)
+        raw_socket = stream.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await stream.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
+
     async def test_receive_after_close(self, server_addr: tuple[str, int]) -> None:
         stream = await connect_tcp(*server_addr)
         await stream.aclose()
         with pytest.raises(ClosedResourceError):
             await stream.receive()
+
+    @pytest.mark.parametrize("peer_closed", [False, True])
+    async def test_receive_buffered_after_close(
+        self,
+        server_sock: socket.socket,
+        server_addr: tuple[str, int],
+        peer_closed: bool,
+    ) -> None:
+        async with await connect_tcp(*server_addr) as stream:
+            client, _ = server_sock.accept()
+            with client:
+                client.sendall(b"hello")
+                if peer_closed:
+                    client.shutdown(socket.SHUT_WR)
+
+                assert await stream.receive(1) == b"h"
+                await stream.aclose()
+                with pytest.raises(ClosedResourceError):
+                    await stream.receive()
 
     async def test_send_after_close(self, server_addr: tuple[str, int]) -> None:
         stream = await connect_tcp(*server_addr)
@@ -1007,6 +1159,35 @@ class TestTCPListener:
         nested_grp = exc.value.exceptions[0]
         assert len(nested_grp.exceptions) == 1
         assert isinstance(nested_grp.exceptions[0], ExceptionGroup)
+
+    @pytest.mark.parametrize("accepting", [False, True], ids=["idle", "accepting"])
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, family: AnyIPAddressFamily, accepting: bool
+    ) -> None:
+        multi = await create_tcp_listener(local_host="localhost", family=family)
+        listener = multi.listeners[0]
+        assert isinstance(listener, SocketListener)
+
+        async def accept() -> None:
+            with pytest.raises(ClosedResourceError):
+                await listener.accept()
+
+        exc = None
+        async with multi, create_task_group() as tg:
+            if accepting:
+                tg.start_soon(accept)
+                await wait_all_tasks_blocked()
+
+            with CancelScope() as scope:
+                scope.cancel()
+                try:
+                    await listener.aclose()
+                except get_cancelled_exc_class() as e:
+                    exc = e
+                    raise
+
+        assert exc is not None
+        assert listener.extra(SocketAttribute.raw_socket).fileno() == -1
 
     async def test_send_after_eof(self, family: AnyIPAddressFamily) -> None:
         async def handle(stream: SocketStream) -> None:
@@ -1462,6 +1643,57 @@ class TestUNIXStream:
                 await stream.send_fds(b"test", [file1, file2])
                 thread.join()
 
+    async def test_send_fds_socket_object(self) -> None:
+        send_sock, receive_sock = socket.socketpair()
+        passed_sock, peer_sock = socket.socketpair()
+        with passed_sock, peer_sock:
+            async with (
+                await UNIXSocketStream.from_socket(send_sock) as sender,
+                await UNIXSocketStream.from_socket(receive_sock) as receiver,
+            ):
+                await sender.send_fds(b"test", [passed_sock])
+                message, fds = await receiver.receive_fds(4, 1)
+
+            assert message == b"test"
+            assert len(fds) == 1
+            with socket.socket(fileno=fds[0]) as received_sock:
+                peer_sock.send(b"x")
+                assert received_sock.recv(1) == b"x"
+
+    async def test_send_fds_large_message(self, tmp_path: Path) -> None:
+        message = b"\xff" * 512 * 1024 + b"\x00" * 512 * 1024
+        received = bytearray()
+        received_files: list[bytes] = []
+        path = tmp_path / "file"
+        path.write_bytes(b"passed descriptor")
+
+        async def receive() -> None:
+            while True:
+                try:
+                    chunk, fds = await receiver.receive_fds(65536, 10)
+                except EndOfStream:
+                    return
+
+                received.extend(chunk)
+                for fd in fds:
+                    async with wrap_file(os.fdopen(fd, "rb")) as file:
+                        received_files.append(await file.read())
+
+        send_sock, receive_sock = socket.socketpair()
+        with send_sock, receive_sock, path.open("rb") as file:
+            send_sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+            async with (
+                await UNIXSocketStream.from_socket(send_sock) as sender,
+                await UNIXSocketStream.from_socket(receive_sock) as receiver,
+                create_task_group() as tg,
+            ):
+                tg.start_soon(receive)
+                await sender.send_fds(message, [file])
+                await sender.send_eof()
+
+        assert received == message
+        assert received_files == [b"passed descriptor"]
+
     async def test_send_eof(
         self, server_sock: socket.socket, socket_path: Path
     ) -> None:
@@ -1608,6 +1840,41 @@ class TestUNIXStream:
             if client is not None:
                 await client.aclose()
 
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self, server_sock: socket.socket, socket_path: Path
+    ) -> None:
+        stream = await connect_unix(socket_path)
+        raw_socket = stream.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(stream)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, server_sock: socket.socket, socket_path: Path
+    ) -> None:
+        exc = None
+        stream = await connect_unix(socket_path)
+        raw_socket = stream.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await stream.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
+
     async def test_receive_after_close(
         self, server_sock: socket.socket, socket_path: Path
     ) -> None:
@@ -1623,6 +1890,54 @@ class TestUNIXStream:
         await stream.aclose()
         with pytest.raises(ClosedResourceError):
             await stream.send(b"foo")
+
+    @pytest.mark.parametrize("anyio_backend", asyncio_params)
+    @pytest.mark.parametrize("operation", ["receive", "send"])
+    async def test_ready_in_the_iteration_that_cancels(
+        self,
+        operation: Literal["receive", "send"],
+        event_loop_implementation_name: str | None,
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        mine, theirs = socket.socketpair(socket.AF_UNIX)
+        mine.setblocking(False)
+        theirs.setblocking(False)
+        scope = CancelScope()
+
+        async def operate() -> None:
+            with scope:
+                if operation == "receive":
+                    await stream.receive()
+                else:
+                    await stream.send(b"x")
+
+        def ready_and_cancelled() -> None:
+            if operation == "receive":
+                theirs.send(b"x")
+            else:
+                with suppress(BlockingIOError):
+                    while theirs.recv(65536):
+                        pass
+
+            # Cancel after the socket becomes ready but before the reader/writer
+            # callback runs: uvloop runs it in this loop iteration, asyncio in the
+            # next one
+            if event_loop_implementation_name in ("uvloop", "winloop"):
+                scope.cancel()
+            else:
+                loop.call_soon(scope.cancel)
+
+        if operation == "send":
+            with suppress(BlockingIOError):
+                while True:
+                    mine.send(b"\0" * 65536)
+
+        with theirs:
+            async with await UNIXSocketStream.from_socket(mine) as stream:
+                async with create_task_group() as tg:
+                    tg.start_soon(operate)
+                    await wait_all_tasks_blocked()
+                    loop.call_soon(ready_and_cancelled)
 
     async def test_cannot_connect(self, socket_path: Path) -> None:
         if str(socket_path).startswith("\0"):
@@ -1799,6 +2114,10 @@ class TestUNIXListener:
             async with await create_unix_listener(socket_path):
                 pass
 
+    async def test_mode(self, socket_path: Path) -> None:
+        async with await create_unix_listener(socket_path, mode=0o600):
+            pass
+
     async def test_listening_bytes_path(self, socket_path: Path) -> None:
         async with await create_unix_listener(str(socket_path).encode()):
             pass
@@ -1822,6 +2141,79 @@ class TestUNIXListener:
                 client.connect(local_address)
                 async with await listener.accept() as stream:
                     assert stream.extra(SocketAttribute.family) == socket.AF_UNIX
+
+    async def test_close_during_accept(self, socket_path: Path) -> None:
+        async def accept() -> None:
+            with pytest.raises(ClosedResourceError):
+                await listener.accept()
+
+        listener = await create_unix_listener(socket_path)
+        async with create_task_group() as tg:
+            tg.start_soon(accept)
+            await wait_all_tasks_blocked()
+            await listener.aclose()
+
+        assert listener.extra(SocketAttribute.raw_socket).fileno() == -1
+
+    @pytest.mark.parametrize("anyio_backend", asyncio_params)
+    async def test_connect_in_the_iteration_that_cancels(
+        self, socket_path: Path, event_loop_implementation_name: str | None
+    ) -> None:
+        loop = asyncio.get_running_loop()
+        scope = CancelScope()
+
+        async def accept() -> None:
+            with scope:
+                await listener.accept()
+
+        def connect_and_cancel() -> None:
+            client.connect(str(socket_path))
+            # Cancel after the listener becomes readable but before the reader
+            # callback runs: uvloop runs it in this loop iteration, asyncio in the
+            # next one
+            if event_loop_implementation_name in ("uvloop", "winloop"):
+                scope.cancel()
+            else:
+                loop.call_soon(scope.cancel)
+
+        with socket.socket(socket.AF_UNIX) as client:
+            client.setblocking(False)
+            async with await create_unix_listener(socket_path) as listener:
+                async with create_task_group() as tg:
+                    tg.start_soon(accept)
+                    await wait_all_tasks_blocked()
+                    loop.call_soon(connect_and_cancel)
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, socket_path: Path
+    ) -> None:
+        exc = None
+        listener = await create_unix_listener(socket_path)
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await listener.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert listener.extra(SocketAttribute.raw_socket).fileno() == -1
+
+
+async def test_multi_listener_cancelled_close() -> None:
+    listeners = [
+        (await create_tcp_listener(local_host="127.0.0.1")).listeners[0]
+        for _ in range(3)
+    ]
+    sockets = [listener.extra(SocketAttribute.raw_socket) for listener in listeners]
+    async with MultiListener(listeners) as multi_listener:
+        with CancelScope() as scope:
+            scope.cancel()
+            await multi_listener.aclose()
+
+        assert scope.cancelled_caught
+        assert [sock.fileno() for sock in sockets] == [-1, -1, -1]
 
 
 async def test_multi_listener(tmp_path_factory: TempPathFactory) -> None:
@@ -1873,6 +2265,32 @@ async def test_multi_listener(tmp_path_factory: TempPathFactory) -> None:
 @pytest.mark.network
 @pytest.mark.usefixtures("check_asyncio_bug")
 class TestUDPSocket:
+    @pytest.mark.skipif(
+        "trio" not in get_available_backends(), reason="trio is not available"
+    )
+    @pytest.mark.parametrize("anyio_backend", ["trio"])
+    async def test_bind_failure_closes_socket(
+        self, family: AnyIPAddressFamily, monkeypatch: MonkeyPatch
+    ) -> None:
+        import trio
+
+        real_socket = trio.socket.socket
+        created: list[trio.socket.SocketType] = []
+
+        def capture_socket(*args: Any, **kwargs: Any) -> trio.socket.SocketType:
+            created.append(real_socket(*args, **kwargs))
+            return created[-1]
+
+        monkeypatch.setattr(trio.socket, "socket", capture_socket)
+        host = "127.0.0.1" if family == socket.AF_INET else "::1"
+        with socket.socket(family, socket.SOCK_DGRAM) as occupied:
+            occupied.bind((host, 0))
+            port = occupied.getsockname()[1]
+            with pytest.raises(OSError):
+                await create_udp_socket(family=family, local_host=host, local_port=port)
+
+        assert created[0].fileno() == -1
+
     async def test_aclose_waits_for_fd_release(
         self, family: AnyIPAddressFamily, free_udp_port: int
     ) -> None:
@@ -1905,6 +2323,14 @@ class TestUDPSocket:
             sock.setblocking(False)
             udp = await UDPSocket.from_socket(sock)
             await udp.aclose()
+
+    async def test_aclose_during_send(self, free_udp_port: int) -> None:
+        udp = await create_udp_socket(local_host="127.0.0.1")
+        sock = udp.extra(SocketAttribute.raw_socket)
+        await udp.sendto(b"x", "127.0.0.1", free_udp_port)
+        await aclose_forcefully(udp)
+
+        assert sock.fileno() == -1
 
     async def test_extra_attributes(self, family: AnyIPAddressFamily) -> None:
         async with await create_udp_socket(
@@ -2011,6 +2437,43 @@ class TestUDPSocket:
             with pytest.raises(ClosedResourceError):
                 await udp.receive()
 
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self,
+    ) -> None:
+        udp = await create_udp_socket(
+            family=AddressFamily.AF_INET, local_host="localhost"
+        )
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(udp)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(self) -> None:
+        exc = None
+        udp = await create_udp_socket(
+            family=AddressFamily.AF_INET, local_host="localhost"
+        )
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await udp.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
+
     async def test_receive_after_close(self) -> None:
         udp = await create_udp_socket(
             family=AddressFamily.AF_INET, local_host="localhost"
@@ -2096,6 +2559,13 @@ class TestConnectedUDPSocket:
                 await udp.aclose()
         finally:
             peer.close()
+
+    async def test_aclose_during_send(self, free_udp_port: int) -> None:
+        udp = await create_connected_udp_socket("127.0.0.1", free_udp_port)
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+        await udp.send(b"x")
+        await udp.aclose()
+        assert raw_socket.fileno() == -1
 
     async def test_create_connected_socket_bound_to_port(
         self, family: AnyIPAddressFamily, free_udp_port: int
@@ -2241,6 +2711,45 @@ class TestConnectedUDPSocket:
             with pytest.raises(ClosedResourceError):
                 await udp.receive()
 
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self, family: AnyIPAddressFamily
+    ) -> None:
+        udp = await create_connected_udp_socket(
+            "localhost", 5000, local_host="localhost", family=family
+        )
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(udp)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, family: AnyIPAddressFamily
+    ) -> None:
+        exc = None
+        udp = await create_connected_udp_socket(
+            "localhost", 5000, local_host="localhost", family=family
+        )
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await udp.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
+
     async def test_receive_after_close(self, family: AnyIPAddressFamily) -> None:
         udp = await create_connected_udp_socket(
             "localhost", 5000, local_host="localhost", family=family
@@ -2331,19 +2840,29 @@ class TestUDPSocketBackpressure:
             peer.bind(peer_path)
             yield peer
 
+    @staticmethod
+    def make_send(
+        udp: UDPSocket | ConnectedUDPSocket, peer_path: str
+    ) -> Callable[[bytes], Coroutine[Any, Any, None]]:
+        if isinstance(udp, ConnectedUDPSocket):
+            return udp.send
+
+        addr = cast(IPSockAddrType, peer_path)
+
+        async def send(data: bytes) -> None:
+            await udp.send((data, addr))
+
+        return send
+
     @pytest.fixture(params=[False, True], ids=["unconnected", "connected"])
-    async def send(
+    async def udp(
         self,
         request: SubRequest,
         tmp_path: Path,
         peer: socket.socket,
         peer_path: str,
-    ) -> AsyncIterator[Callable[[bytes], Coroutine[Any, Any, None]]]:
-        """
-        Yield a function that sends a datagram through a UDP socket whose send buffer
-        is full.
-
-        """
+    ) -> AsyncIterator[UDPSocket | ConnectedUDPSocket]:
+        """Yield a UDP socket whose send buffer is full."""
         connect: bool = request.param
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         sock.bind(str(tmp_path / "local.sock"))
@@ -2370,24 +2889,26 @@ class TestUDPSocketBackpressure:
         assert capacity >= 2, f"the send buffer only fits {capacity} datagram(s)"
         self.drain(peer)
 
-        send: Callable[[bytes], Coroutine[Any, Any, None]]
         udp: UDPSocket | ConnectedUDPSocket
         if connect:
             udp = await ConnectedUDPSocket.from_socket(sock)
-            send = udp.send
         else:
-            udp = unconnected = await UDPSocket.from_socket(sock)
-            addr = cast(IPSockAddrType, peer_path)
-
-            async def send(data: bytes) -> None:
-                await unconnected.send((data, addr))
+            udp = await UDPSocket.from_socket(sock)
 
         async with udp:
             # Fill up the send buffer again
+            send = self.make_send(udp, peer_path)
             for _ in range(capacity):
                 await send(self.payload)
 
-            yield send
+            yield udp
+
+    @pytest.fixture
+    def send(
+        self, udp: UDPSocket | ConnectedUDPSocket, peer_path: str
+    ) -> Callable[[bytes], Coroutine[Any, Any, None]]:
+        """Return a function that sends a datagram through ``udp``."""
+        return self.make_send(udp, peer_path)
 
     async def test_send_waits_for_the_os_to_accept_the_datagram(
         self, send: Callable[[bytes], Coroutine[Any, Any, None]], peer: socket.socket
@@ -2431,6 +2952,33 @@ class TestUDPSocketBackpressure:
                 received = await self.receive_until(peer, b"three")
 
         assert b"two" not in received
+
+    async def test_close_during_send(
+        self,
+        udp: UDPSocket | ConnectedUDPSocket,
+        send: Callable[[bytes], Coroutine[Any, Any, None]],
+        anyio_backend_options: dict[str, Any],
+    ) -> None:
+        loop_factory = anyio_backend_options.get("loop_factory")
+        if getattr(loop_factory, "__module__", None) == "uvloop":
+            # https://github.com/MagicStack/uvloop/issues/771
+            pytest.xfail(
+                "uvloop reports a fatal write error when aborting a UDP transport "
+                "with a queued datagram"
+            )
+
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+
+        async def interrupt() -> None:
+            await wait_all_tasks_blocked()
+            await udp.aclose()
+
+        async with create_task_group() as tg:
+            tg.start_soon(interrupt)
+            with pytest.raises(ClosedResourceError):
+                await send(self.payload)
+
+        assert raw_socket.fileno() == -1
 
 
 @pytest.mark.skipif(
@@ -2547,6 +3095,41 @@ class TestUNIXDatagramSocket:
                 with pytest.raises(ClosedResourceError):
                     await unix_dg.receive()
 
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self,
+    ) -> None:
+        unix_dg = await create_unix_datagram_socket()
+        raw_socket = unix_dg.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(unix_dg)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self,
+    ) -> None:
+        exc = None
+        unix_dg = await create_unix_datagram_socket()
+        raw_socket = unix_dg.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await unix_dg.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
+
     async def test_receive_after_close(self) -> None:
         unix_dg = await create_unix_datagram_socket()
         await unix_dg.aclose()
@@ -2589,6 +3172,31 @@ class TestUNIXDatagramSocket:
             match="socket type mismatch: expected SOCK_DGRAM, got SOCK_STREAM",
         ):
             await UNIXDatagramSocket.from_socket(sock_or_fd)
+
+    @pytest.mark.parametrize(
+        "local_mode, expected_mode",
+        [
+            pytest.param(None, 0o755, id="default"),
+            pytest.param(0o644, 0o644, id="explicit"),
+            pytest.param(0o666, 0o666, id="explicit-wider-than-umask"),
+        ],
+    )
+    async def test_local_mode(self, local_mode: int | None, expected_mode: int) -> None:
+        old_umask = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as path:
+                sock_path = Path(path) / "socket"
+                async with await create_unix_datagram_socket(
+                    local_path=sock_path, local_mode=local_mode
+                ):
+                    pass
+
+                assert (
+                    stat.S_IMODE(sock_path.stat(follow_symlinks=False).st_mode)
+                    == expected_mode
+                )
+        finally:
+            os.umask(old_umask)
 
 
 @pytest.mark.skipif(
@@ -2750,6 +3358,41 @@ class TestConnectedUNIXDatagramSocket:
             tg.start_soon(close_when_blocked)
             with pytest.raises(ClosedResourceError):
                 await udp.receive()
+
+    async def test_concurrent_aclose_forcefully_closes_socket(
+        self, peer_socket_path_or_str: Path | str, peer_sock: socket.socket
+    ) -> None:
+        udp = await create_connected_unix_datagram_socket(peer_socket_path_or_str)
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+        fds: list[int] = []
+
+        async def do_aclose() -> None:
+            await aclose_forcefully(udp)
+            fds.append(raw_socket.fileno())
+
+        async with create_task_group() as tg:
+            tg.start_soon(do_aclose)
+            tg.start_soon(do_aclose)
+
+        assert fds == [-1, -1]
+
+    async def test_aclose_in_cancelled_scope_raises_cancelled_exc(
+        self, peer_socket_path_or_str: Path | str, peer_sock: socket.socket
+    ) -> None:
+        exc = None
+        udp = await create_connected_unix_datagram_socket(peer_socket_path_or_str)
+        raw_socket = udp.extra(SocketAttribute.raw_socket)
+
+        with CancelScope() as scope:
+            scope.cancel()
+            try:
+                await udp.aclose()
+            except get_cancelled_exc_class() as e:
+                exc = e
+                raise
+
+        assert exc is not None
+        assert raw_socket.fileno() == -1
 
     async def test_receive_after_close(
         self, peer_socket_path_or_str: Path | str, peer_sock: socket.socket

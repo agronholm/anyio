@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import dataclasses
 import socket
-import sys
 from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, contextmanager
 from inspect import isasyncgenfunction, iscoroutinefunction, ismethod
@@ -25,8 +24,6 @@ from ._core._exceptions import iterate_exceptions
 if TYPE_CHECKING:
     from .abc import TestRunner
 
-if sys.version_info < (3, 11):
-    from exceptiongroup import ExceptionGroup
 
 if TYPE_CHECKING:
     # pytest >= 9.2 keeps CallSpec2 as a TYPE_CHECKING-only alias of CallSpec
@@ -82,6 +79,23 @@ def get_runner(
             assert _runner_stack is not None
             _runner_stack.close()
             _runner_stack = _current_runner = None
+
+
+@contextmanager
+def unwrap_exit_exceptions() -> Generator[None]:
+    """
+    Re-raise a pytest exit exception, ``KeyboardInterrupt`` or ``SystemExit`` found in
+    an exception group as itself, so that it is not treated as an ordinary failure.
+
+    """
+    try:
+        yield
+    except BaseExceptionGroup as excgrp:
+        for exc in iterate_exceptions(excgrp):
+            if isinstance(exc, (Exit, KeyboardInterrupt, SystemExit)):
+                raise exc from excgrp
+
+        raise
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -161,10 +175,11 @@ def pytest_fixture_setup(fixturedef: Any, request: Any) -> Generator[Any]:
                     "likely caused by request.getfixturevalue() on an async fixture."
                 )
 
-            if isasyncgenfunction(local_func):
-                yield from runner.run_asyncgen_fixture(local_func, kwargs)
-            else:
-                yield runner.run_fixture(local_func, kwargs)
+            with unwrap_exit_exceptions():
+                if isasyncgenfunction(local_func):
+                    yield from runner.run_asyncgen_fixture(local_func, kwargs)
+                else:
+                    yield runner.run_fixture(local_func, kwargs)
 
     # Only apply this to coroutine functions and async generator functions in requests
     # that involve the anyio_backend fixture
@@ -232,11 +247,11 @@ def pytest_collection_finish(session: pytest.Session) -> None:
                     )
                 else:  # pytest 7.x
                     callspec = CallSpec(  # type: ignore[call-arg]
-                        funcargs={},
+                        funcargs={},  # type: ignore[call-arg]
                         params={"anyio_backend": backend},
                         indices={"anyio_backend": param_index},
-                        arg2scope={"anyio_backend": Scope.Module},
-                        idlist=[backend],
+                        arg2scope={"anyio_backend": Scope.Module},  # type: ignore[call-arg]
+                        idlist=[backend],  # type: ignore[call-arg]
                         marks=[],
                     )
 
@@ -276,11 +291,15 @@ def pytest_pyfunc_call(pyfuncitem: Any) -> bool | None:
         backend_name, backend_options = extract_backend_and_options(backend)
 
         if hasattr(pyfuncitem.obj, "hypothesis"):
-            # Wrap the inner test function unless it's already wrapped
+            # Wrap the inner test function, unwrapping any previous wrapper so that
+            # each backend gets its own runner
             original_func = pyfuncitem.obj.hypothesis.inner_test
-            if original_func.__qualname__ != run_with_hypothesis.__qualname__:
-                if iscoroutinefunction(original_func):
-                    pyfuncitem.obj.hypothesis.inner_test = run_with_hypothesis
+            original_func = getattr(
+                original_func, "_anyio_original_func", original_func
+            )
+            if iscoroutinefunction(original_func):
+                run_with_hypothesis._anyio_original_func = original_func  # type: ignore[attr-defined]
+                pyfuncitem.obj.hypothesis.inner_test = run_with_hypothesis
 
             return None
 
@@ -288,14 +307,8 @@ def pytest_pyfunc_call(pyfuncitem: Any) -> bool | None:
             funcargs = pyfuncitem.funcargs
             testargs = {arg: funcargs[arg] for arg in pyfuncitem._fixtureinfo.argnames}
             with get_runner(backend_name, backend_options) as runner:
-                try:
+                with unwrap_exit_exceptions():
                     runner.run_test(pyfuncitem.obj, testargs)
-                except ExceptionGroup as excgrp:
-                    for exc in iterate_exceptions(excgrp):
-                        if isinstance(exc, (Exit, KeyboardInterrupt, SystemExit)):
-                            raise exc from excgrp
-
-                    raise
 
             return True
 
