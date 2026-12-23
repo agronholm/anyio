@@ -339,6 +339,7 @@ class Condition:
         event = Event()
         self._waiters.append(event)
         self.release()
+        handled = False
         try:
             await event.wait()
         except BaseException:
@@ -349,10 +350,28 @@ class Condition:
                 # it on to the next task
                 self._waiters.popleft().set()
 
+            handled = True
             raise
         finally:
+            reacquire_cancelled: BaseException | None = None
             with CancelScope(shield=True):
-                await self.acquire()
+                while True:
+                    try:
+                        await self.acquire()
+                        break
+                    except BaseException as exc:
+                        if reacquire_cancelled is None:
+                            reacquire_cancelled = exc
+
+            if reacquire_cancelled is not None:
+                if not handled:
+                    if event.is_set():
+                        if self._waiters:
+                            self._waiters.popleft().set()
+                    elif event in self._waiters:
+                        self._waiters.remove(event)
+
+                raise reacquire_cancelled
 
     async def wait_for(self, predicate: Callable[[], T]) -> T:
         """

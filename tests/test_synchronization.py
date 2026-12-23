@@ -1110,3 +1110,33 @@ class TestCapacityLimiter:
         assert limiter.available_tokens >= 0
         assert limiter.statistics().borrowers == ("B",)
         limiter.release_on_behalf_of("B")
+
+
+def test_condition_wait_cancelled_during_reacquisition() -> None:
+    async def main() -> None:
+        condition = Condition()
+        items: list[str] = []
+        consumed: list[str] = []
+
+        async def consumer() -> None:
+            async with condition:
+                await condition.wait_for(lambda: items)
+                consumed.append(items.pop())
+
+        first = asyncio.create_task(consumer())
+        await wait_all_tasks_blocked()
+        second = asyncio.create_task(consumer())
+        await wait_all_tasks_blocked()
+        async with condition:
+            items.append("job")
+            condition.notify(1)
+            await wait_all_tasks_blocked()
+            first.cancel("shutdown worker")
+            await wait_all_tasks_blocked()
+
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        await second
+        assert consumed == ["job"]
+
+    run(main)
