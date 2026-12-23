@@ -1462,7 +1462,7 @@ class UNIXSocketStream(_RawSocketMixin, abc.UNIXSocketStream):
         await AsyncIOBackend.checkpoint()
         with self._send_guard:
             view = memoryview(item)
-            while view:
+            while True:
                 try:
                     bytes_sent = self._raw_socket.send(view)
                 except BlockingIOError:
@@ -1474,6 +1474,8 @@ class UNIXSocketStream(_RawSocketMixin, abc.UNIXSocketStream):
                         raise BrokenResourceError from exc
                 else:
                     view = view[bytes_sent:]
+                    if not view:
+                        return
 
     async def receive_fds(self, msglen: int, maxfds: int) -> tuple[bytes, list[int]]:
         if not isinstance(msglen, int) or msglen < 0:
