@@ -1,0 +1,1 @@
+Fixed tasks abandoned inside a cancel scope on the asyncio backend never being garbage collected.
