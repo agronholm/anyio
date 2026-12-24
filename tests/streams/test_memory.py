@@ -561,7 +561,7 @@ def test_native_cancel_after_handoff_preserves_item() -> None:
 
             task = asyncio.create_task(consumer())
             await started.wait()
-            while not receive.statistics().tasks_waiting_receive:
+            while not receive.statistics().tasks_waiting_receive:  # noqa: ASYNC110
                 await asyncio.sleep(0)
             send.send_nowait("hello")
             task.cancel()
