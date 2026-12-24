@@ -590,6 +590,24 @@ class TestBlockingPortal:
             )
             assert result == 3
 
+    async def test_call_start_soon_returns_without_waiting(self) -> None:
+        async def wait_for_event(event: Event) -> None:
+            await event.wait()
+
+        async with BlockingPortal() as portal:
+            event = Event()
+
+            def call_start_soon() -> None:
+                tg = portal.call(create_task_group)
+                with portal.wrap_async_context_manager(tg):
+                    # await the handle so the started task is cleaned up on exit,
+                    # but the call() itself must return without waiting for it
+                    portal.call(tg.start_soon, wait_for_event, event)
+                    portal.call(event.set)
+
+            with fail_after(3):
+                await to_thread.run_sync(call_start_soon)
+
     async def test_call_anext(self) -> None:
         gen = asyncgen_add(1, 2)
         try:
