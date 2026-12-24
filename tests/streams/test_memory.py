@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import gc
 from typing import TYPE_CHECKING, NoReturn
 
@@ -546,3 +547,29 @@ async def test_memory_object_item_receiver_repr() -> None:
     receiver.item = "test_item"
     receiver_repr = repr(receiver)
     assert "item='test_item'" in receiver_repr
+
+
+def test_native_cancel_after_handoff_preserves_item() -> None:
+    async def main() -> None:
+        send, receive = create_memory_object_stream[str](0)
+        try:
+            started = asyncio.Event()
+
+            async def consumer() -> str:
+                started.set()
+                return await receive.receive()
+
+            task = asyncio.create_task(consumer())
+            await started.wait()
+            while not receive.statistics().tasks_waiting_receive:  # noqa: ASYNC110
+                await asyncio.sleep(0)
+            send.send_nowait("hello")
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert await receive.receive() == "hello"
+        finally:
+            send.close()
+            receive.close()
+
+    asyncio.run(main())
