@@ -6,6 +6,7 @@ import math
 import re
 import sys
 import time
+import weakref
 from asyncio import CancelledError
 from collections.abc import AsyncGenerator, Coroutine
 from contextlib import aclosing
@@ -1538,6 +1539,23 @@ async def test_cancelscope_exit_in_wrong_task() -> None:
         ):
             async with create_task_group() as tg:
                 tg.start_soon(exit_scope, scope)
+
+
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_abandoned_task_in_cancel_scope_garbage_collected() -> None:
+    """Regression test for #1551."""
+
+    async def abandoned() -> None:
+        with CancelScope():
+            async with create_task_group():
+                await asyncio.get_running_loop().create_future()
+
+    task = asyncio.create_task(abandoned())
+    await wait_all_tasks_blocked()
+    task_ref = weakref.ref(task)
+    del task
+    gc.collect()
+    assert task_ref() is None
 
 
 def test_unhandled_exception_group(caplog: pytest.LogCaptureFixture) -> None:

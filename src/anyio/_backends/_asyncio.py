@@ -279,6 +279,9 @@ class CancelScope(BaseCancelScope):
 
         if not self._active:
             raise RuntimeError("This cancel scope is not active")
+        if _closing_abandoned_task(self._host_task, exc_type):
+            return False
+
         if current_task() is not self._host_task:
             raise RuntimeError(
                 "Attempted to exit cancel scope in a different task than it was "
@@ -564,14 +567,48 @@ class TaskState:
     itself because there are no guarantees about its implementation.
     """
 
-    __slots__ = "__weakref__", "cancel_scope", "parent_id"
+    __slots__ = "__weakref__", "_cancel_scope_ref", "parent_id"
 
     def __init__(self, parent_id: int | None, cancel_scope: CancelScope | None):
         self.parent_id = parent_id
         self.cancel_scope = cancel_scope
 
+    # The cancel scope is referenced weakly because a strong reference would make the
+    # task reachable from _task_states (via CancelScope._host_task), preventing
+    # abandoned tasks from ever being garbage collected. While the task is alive, the
+    # scope is kept alive by its frame (or by the task group's host task).
+    @property
+    def cancel_scope(self) -> CancelScope | None:
+        ref = self._cancel_scope_ref
+        return ref() if ref is not None else None
+
+    @cancel_scope.setter
+    def cancel_scope(self, cancel_scope: CancelScope | None) -> None:
+        self._cancel_scope_ref = (
+            weakref.ref(cancel_scope) if cancel_scope is not None else None
+        )
+
 
 _task_states: WeakKeyDictionary[asyncio.Task, TaskState] = WeakKeyDictionary()
+
+
+def _closing_abandoned_task(
+    task: asyncio.Task | None, exc_type: type[BaseException] | None
+) -> bool:
+    """
+    Return ``True`` if the coroutine of an abandoned task is being closed by the garbage
+    collector.
+
+    By then, the task's entry in ``_task_states`` has already been removed, and nothing
+    can be cleaned up anymore.
+
+    """
+    return (
+        exc_type is not None
+        and issubclass(exc_type, GeneratorExit)
+        and task is not None
+        and task not in _task_states
+    )
 
 
 #
@@ -638,6 +675,9 @@ class TaskGroup(abc.TaskGroup):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> bool:
+        if _closing_abandoned_task(self.cancel_scope._host_task, exc_type):
+            return False
+
         try:
             if exc_val is not None:
                 self.cancel_scope.cancel()
