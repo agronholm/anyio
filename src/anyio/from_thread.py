@@ -291,7 +291,9 @@ class BlockingPortal:
                 raise
         else:
             if future.set_running_or_notify_cancel():
-                future.set_result(retval)
+                # A TaskHandle can pass through unawaited (see above), but call() keeps
+                # its declared T_Retval return type
+                future.set_result(cast(T_Retval, retval))
         finally:
             scope = None  # type: ignore[assignment]
 
