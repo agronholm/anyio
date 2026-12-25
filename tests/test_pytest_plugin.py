@@ -956,3 +956,91 @@ def test_plugin_loads_with_filterwarnings_error(testdir: Pytester) -> None:
 
     result = testdir.runpytest_subprocess(*pytest_args)
     result.assert_outcomes(passed=1)
+
+
+def test_asyncio_runner_shutdown_exception(testdir: Pytester) -> None:
+    """
+    Test that exceptions reported during the shutdown of the asyncio test runner are
+    raised, and don't affect the following tests. Regression test for #1534.
+    """
+    testdir.makepyfile(
+        """
+        import asyncio
+
+        import pytest
+
+        pytestmark = pytest.mark.anyio
+
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+
+        async def fail_on_cancel():
+            try:
+                await asyncio.sleep(10)
+            finally:
+                raise ValueError("shutdown error")
+
+
+        async def test_leftover_task():
+            asyncio.create_task(fail_on_cancel())
+            await asyncio.sleep(0)
+
+
+        async def test_next():
+            pass
+        """
+    )
+
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(passed=1, failed=1)
+    result.stdout.fnmatch_lines(["*ValueError: shutdown error"])
+
+
+def test_asyncio_runner_shutdown_exception_chained(testdir: Pytester) -> None:
+    """
+    Test that exceptions reported during the shutdown of the asyncio test runner are
+    chained to the exception raised from the test instead of masking it.
+    """
+    testdir.makepyfile(
+        """
+        import asyncio
+
+        import pytest
+
+        pytestmark = pytest.mark.anyio
+
+
+        @pytest.fixture
+        def anyio_backend():
+            return "asyncio"
+
+
+        async def fail_on_cancel():
+            try:
+                await asyncio.sleep(10)
+            finally:
+                raise ValueError("shutdown error")
+
+
+        async def test_fail():
+            asyncio.create_task(fail_on_cancel())
+            await asyncio.sleep(0)
+            raise Exception("test error")
+
+
+        async def test_skip():
+            asyncio.create_task(fail_on_cancel())
+            await asyncio.sleep(0)
+            pytest.skip()
+        """
+    )
+
+    result = testdir.runpytest(*pytest_args)
+    result.assert_outcomes(failed=1, skipped=1)
+    result.stdout.fnmatch_lines(
+        ["*| ValueError: shutdown error", "E * Exception: test error"]
+    )
+    result.stdout.no_fnmatch_line("*| Exception: test error")
