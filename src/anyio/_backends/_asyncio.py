@@ -1430,9 +1430,14 @@ def _set_result_unless_done(future: asyncio.Future) -> None:
 
 
 class UNIXSocketStream(_RawSocketMixin, abc.UNIXSocketStream):
+    _eof_sent = False
+
     async def send_eof(self) -> None:
         with self._send_guard:
-            self._raw_socket.shutdown(socket.SHUT_WR)
+            # On macOS, calling shutdown() a second time raises ENOTCONN
+            if not self._eof_sent:
+                self._raw_socket.shutdown(socket.SHUT_WR)
+                self._eof_sent = True
 
     async def receive(self, max_bytes: int = 65536) -> bytes:
         if max_bytes < 1:
