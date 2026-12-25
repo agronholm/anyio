@@ -213,8 +213,9 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
                 )
                 state.values[key] = value, expires_at
         finally:
-            # Releasing the lock hands it over to the next waiting task, if any
-            if not lock.locked():
+            # A cancelled waiter can reach here after the owner has already
+            # removed the lock and a new call has installed another one.
+            if not lock.locked() and state.pending.get(key) is lock:
                 del state.pending[key]
 
         return value
