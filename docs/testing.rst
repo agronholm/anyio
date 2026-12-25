@@ -202,7 +202,7 @@ On asyncio, exceptions raised outside of the running test or fixture (e.g. in ev
 callbacks, or in leftover tasks or async generators when the test runner is shut down)
 are raised from the test or fixture that was running or being torn down at the time. If
 another exception is already being raised when the test runner is shut down, they are
-logged instead.
+chained to that exception instead.
 
 Context variable propagation
 ++++++++++++++++++++++++++++

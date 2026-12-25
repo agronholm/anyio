@@ -999,18 +999,18 @@ def test_asyncio_runner_shutdown_exception(testdir: Pytester) -> None:
     result.stdout.fnmatch_lines(["*ValueError: shutdown error"])
 
 
-def test_asyncio_runner_shutdown_exception_after_skip(
-    testdir: Pytester, caplog: LogCaptureFixture
-) -> None:
+def test_asyncio_runner_shutdown_exception_chained(testdir: Pytester) -> None:
     """
     Test that exceptions reported during the shutdown of the asyncio test runner are
-    logged if raising them would mask the outcome of the test.
+    chained to the exception raised from the test instead of masking it.
     """
     testdir.makepyfile(
         """
         import asyncio
 
         import pytest
+
+        pytestmark = pytest.mark.anyio
 
 
         @pytest.fixture
@@ -1025,7 +1025,12 @@ def test_asyncio_runner_shutdown_exception_after_skip(
                 raise ValueError("shutdown error")
 
 
-        @pytest.mark.anyio
+        async def test_fail():
+            asyncio.create_task(fail_on_cancel())
+            await asyncio.sleep(0)
+            raise Exception("test error")
+
+
         async def test_skip():
             asyncio.create_task(fail_on_cancel())
             await asyncio.sleep(0)
@@ -1034,5 +1039,8 @@ def test_asyncio_runner_shutdown_exception_after_skip(
     )
 
     result = testdir.runpytest(*pytest_args)
-    result.assert_outcomes(skipped=1)
-    assert caplog.messages == ["Unhandled exception in the test runner"]
+    result.assert_outcomes(failed=1, skipped=1)
+    result.stdout.fnmatch_lines(
+        ["*| ValueError: shutdown error", "E * Exception: test error"]
+    )
+    result.stdout.no_fnmatch_line("*| Exception: test error")
