@@ -1,0 +1,2 @@
+Fixed ``lru_cache()`` raising ``KeyError`` when concurrent calls for the same
+key were cancelled together
