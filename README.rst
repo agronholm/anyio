@@ -61,4 +61,4 @@ It even works with the popular Hypothesis_ library.
 .. _pytest: https://docs.pytest.org/en/latest/
 .. _functools: https://docs.python.org/3/library/functools.html
 .. _itertools: https://docs.python.org/3/library/itertools.html
-.. _Hypothesis: https://hypothesis.works/
+.. _Hypothesis: https://hypothesis.works/ 
