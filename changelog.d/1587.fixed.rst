@@ -1,0 +1,1 @@
+Fixed ``send_eof()`` raising ``OSError`` on macOS when called a second time on a socket stream
