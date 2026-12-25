@@ -8,7 +8,7 @@ __all__ = (
 
 from collections.abc import Callable, Mapping
 from io import SEEK_SET, UnsupportedOperation
-from os import PathLike
+from os import PathLike, fsdecode
 from pathlib import Path
 from typing import IO, Any
 
@@ -50,8 +50,13 @@ class _BaseFileStream:
             FileStreamAttribute.file: lambda: self._file,
         }
 
-        if hasattr(self._file, "name"):
-            attributes[FileStreamAttribute.path] = lambda: Path(self._file.name)
+        name = getattr(self._file, "name", None)
+        if isinstance(name, (str, bytes, PathLike)):
+            # Files opened from a file descriptor have an integer name, which is
+            # not a path, so don't expose the path attribute for those.
+            attributes[FileStreamAttribute.path] = lambda: Path(
+                fsdecode(self._file.name)
+            )
 
         try:
             self._file.fileno()
