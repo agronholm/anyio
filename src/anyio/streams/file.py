@@ -50,8 +50,9 @@ class _BaseFileStream:
             FileStreamAttribute.file: lambda: self._file,
         }
 
-        if hasattr(self._file, "name"):
-            attributes[FileStreamAttribute.path] = lambda: Path(self._file.name)
+        name = getattr(self._file, "name", None)
+        if isinstance(name, (str, PathLike)):
+            attributes[FileStreamAttribute.path] = lambda: Path(name)
 
         try:
             self._file.fileno()
