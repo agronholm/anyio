@@ -1,0 +1,3 @@
+Fixed a native ``Task.cancel()`` of a task group's host task being swallowed on asyncio
+when a child task exited its own cancelled scope while the task group was being
+cancelled
