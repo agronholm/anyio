@@ -17,6 +17,9 @@ _selector: Selector | None = None
 class Selector:
     def __init__(self) -> None:
         self._thread = threading.Thread(target=self.run, name="AnyIO socket selector")
+        # Tell debugpy not to suspend this thread on breakpoints, as that would stall the
+        # event loops in the threads that it leaves running
+        self._thread.pydev_do_not_trace = True  # type: ignore[attr-defined]
         self._selector = DefaultSelector()
         self._send, self._receive = socket.socketpair()
         self._send.setblocking(False)
