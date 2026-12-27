@@ -1,0 +1,3 @@
+Fixed ``test_unretrieved_future_exception_server_crash`` failing on
+platforms, such as OpenIndiana, whose kernels close sockets gracefully
+even when the receive buffer still holds unread data
