@@ -111,7 +111,8 @@ Text streams
 ------------
 
 Text streams wrap existing receive/send streams and encode/decode strings to bytes and
-vice versa.
+vice versa. If encoding raises :exc:`UnicodeEncodeError`, you can correct the text and
+retry the send without losing the previous encoder state.
 
 Example:
 
