@@ -1,0 +1,2 @@
+Fixed :func:`~anyio.functools.lru_cache` caching coroutine objects instead of results
+for instances with an asynchronous ``__call__`` method.
