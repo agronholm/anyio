@@ -1,0 +1,1 @@
+Fixed ``TextSendStream`` corrupting subsequent output after a Unicode encoding error with a stateful codec
