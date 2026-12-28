@@ -249,9 +249,13 @@ class _LRUCacheWrapper:
     def __call__(
         self, f: Callable[P, Coroutine[Any, Any, T]] | Callable[..., T], /
     ) -> AsyncLRUCacheWrapper[P, T] | functools._lru_cache_wrapper[T]:
-        if iscoroutinefunction(f):
+        if iscoroutinefunction(f) or iscoroutinefunction(type(f).__call__):
             return AsyncLRUCacheWrapper(
-                f, self._maxsize, self._typed, self._always_checkpoint, self._ttl
+                cast(Callable[P, Awaitable[T]], f),
+                self._maxsize,
+                self._typed,
+                self._always_checkpoint,
+                self._ttl,
             )
 
         return functools.lru_cache(maxsize=self._maxsize, typed=self._typed)(f)  # type: ignore[arg-type]
@@ -308,6 +312,9 @@ def lru_cache(
 ) -> Any:
     """
     An asynchronous version of :func:`functools.lru_cache`.
+
+    For callable instances with an asynchronous ``__call__`` method, the cache
+    stores the awaited result, just as it does for coroutine functions.
 
     If a synchronous function is passed, the standard library
     :func:`functools.lru_cache` is applied instead.
