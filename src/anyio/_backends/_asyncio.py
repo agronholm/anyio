@@ -1216,7 +1216,11 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        process.kill()
+
+        # The process may have already exited without the event loop knowing about it yet
+        with suppress(ProcessLookupError):
+            process.kill()
+
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
@@ -1236,7 +1240,8 @@ async def _shutdown_process_pool_on_exit(workers: set[abc.Process]) -> None:
         workers = workers.copy()
         for process in workers:
             if process.returncode is None:
-                process.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
 
         for process in workers:
             await process.aclose()
@@ -2349,7 +2354,16 @@ class TestRunner(abc.TestRunner):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        loop = self.get_loop()
         self._runner.__exit__(exc_type, exc_val, exc_tb)
+
+        # Exceptions reported after this point can no longer be raised, so let the
+        # default exception handler log them
+        loop.set_exception_handler(None)
+
+        # Don't mask the exception already being raised, if there is one
+        if exc_val is None:
+            self._raise_async_exceptions()
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()
@@ -2657,16 +2671,52 @@ class AsyncIOBackend(AsyncBackend):
     ) -> T_Retval:
         await cls.checkpoint()
 
-        async with limiter or cls.current_default_thread_limiter():
-            with CancelScope(shield=not abandon_on_cancel) as scope:
-                context = copy_context()
-                context.run(set_current_async_library, None)
-                if abandon_on_cancel or scope._parent_scope is None:
-                    worker_scope = scope
-                else:
-                    worker_scope = scope._parent_scope
+        limiter = limiter or cls.current_default_thread_limiter()
 
-                return await _threadpool.submit(context, func, args, worker_scope)
+        # The token may outlive this call, so it can't be borrowed by the current task,
+        # or the task couldn't use the limiter again until the worker finishes
+        borrower = object()
+
+        def release_limiter(future: asyncio.Future[T_Retval]) -> None:
+            if not future.cancelled():
+                # Prevent the "exception was never retrieved" message
+                future.exception()
+
+            limiter.release_on_behalf_of(borrower)
+
+        await limiter.acquire_on_behalf_of(borrower)
+        with CancelScope(shield=not abandon_on_cancel) as scope:
+            context = copy_context()
+            context.run(set_current_async_library, None)
+            if abandon_on_cancel or scope._parent_scope is None:
+                worker_scope = scope
+            else:
+                worker_scope = scope._parent_scope
+
+            try:
+                future = _threadpool.submit(context, func, args, worker_scope)
+            except BaseException:
+                limiter.release_on_behalf_of(borrower)
+                raise
+
+            future.add_done_callback(release_limiter)
+            try:
+                # Unlike awaiting on the future directly, this doesn't cancel the future
+                # when the task is cancelled
+                await asyncio.wait([future])
+                return future.result()
+            except CancelledError:
+                # Native task cancellation bypasses the shielded cancel scope
+                while not abandon_on_cancel and not future.done():
+                    try:
+                        await asyncio.wait([future])
+                    except CancelledError:
+                        continue
+
+                raise
+            finally:
+                # Prevent a reference cycle via the traceback of the worker's exception
+                del future
 
     @classmethod
     def check_cancelled(cls) -> None:

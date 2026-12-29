@@ -82,7 +82,7 @@ A properly filled-out PR contains:
 
 Complete the checklist where applicable:
 - **Tests** — Add or update tests in `tests/` that would fail without the patch, following the [Writing Tests](#writing-tests) guidelines.
-- **Documentation** — Update docs in `docs/` if behavior changes or new features are introduced.
+- **Documentation** — Update docs in `docs/` only if the PR adds a new feature or makes a statement in the existing docs incorrect. Bug fixes normally need no documentation changes; the changelog entry is enough.
 - **Changelog** — Add a news fragment in `changelog.d/` (see below).
 
 Trivial changes (typo fixes, code reformatting) may skip the checklist items.

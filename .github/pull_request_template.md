@@ -15,8 +15,8 @@ If this is a user-facing code change, like a bugfix or a new feature, please ens
 you've fulfilled the following conditions (where applicable):
 
 - [ ] You've added tests (in `tests/`) which would fail without your patch
-- [ ] You've updated the documentation (in `docs/`), in case of behavior changes or new
-features
+- [ ] You've updated the documentation (in `docs/`), if you added a new feature or made
+the existing documentation incorrect
 - [ ] You've added a changelog fragment (in `changelog.d/`).
 
 If this is a trivial change, like a typo fix or a code reformatting, then you can ignore
