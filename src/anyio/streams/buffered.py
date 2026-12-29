@@ -135,8 +135,12 @@ class BufferedByteReceiveStream(ByteReceiveStream):
         :raises ~anyio.DelimiterNotFound: if the delimiter is not found within the
             bytes read up to the maximum allowed
         :raises ~anyio.ClosedResourceError: if this stream has been explicitly closed
+        :raises ValueError: if ``delimiter`` is empty
 
         """
+        if not delimiter:
+            raise ValueError("delimiter must not be empty")
+
         if self._closed:
             raise ClosedResourceError
 

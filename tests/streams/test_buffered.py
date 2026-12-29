@@ -97,6 +97,18 @@ async def test_receive_until() -> None:
     receive_stream.close()
 
 
+async def test_receive_until_empty_delimiter() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](1)
+    with send_stream, receive_stream:
+        buffered_stream = BufferedByteReceiveStream(receive_stream)
+        buffered_stream.feed_data(b"abcd")
+
+        with pytest.raises(ValueError, match="delimiter must not be empty"):
+            await buffered_stream.receive_until(b"", 10)
+
+        assert buffered_stream.buffer == b"abcd"
+
+
 async def test_receive_until_incomplete() -> None:
     send_stream, receive_stream = create_memory_object_stream[bytes](1)
     buffered_stream = BufferedByteReceiveStream(receive_stream)
