@@ -1176,7 +1176,11 @@ def _forcibly_shutdown_process_pool_on_exit(
         process._stdin._stream._transport.close()  # type: ignore[union-attr]
         process._stdout._stream._transport.close()  # type: ignore[union-attr]
         process._stderr._stream._transport.close()  # type: ignore[union-attr]
-        process.kill()
+
+        # The process may have already exited without the event loop knowing about it yet
+        with suppress(ProcessLookupError):
+            process.kill()
+
         if child_watcher:
             child_watcher.remove_child_handler(process.pid)
 
@@ -1196,7 +1200,8 @@ async def _shutdown_process_pool_on_exit(workers: set[abc.Process]) -> None:
         workers = workers.copy()
         for process in workers:
             if process.returncode is None:
-                process.kill()
+                with suppress(ProcessLookupError):
+                    process.kill()
 
         for process in workers:
             await process.aclose()
@@ -2309,7 +2314,16 @@ class TestRunner(abc.TestRunner):
         exc_val: BaseException | None,
         exc_tb: TracebackType | None,
     ) -> None:
+        loop = self.get_loop()
         self._runner.__exit__(exc_type, exc_val, exc_tb)
+
+        # Exceptions reported after this point can no longer be raised, so let the
+        # default exception handler log them
+        loop.set_exception_handler(None)
+
+        # Don't mask the exception already being raised, if there is one
+        if exc_val is None:
+            self._raise_async_exceptions()
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()
