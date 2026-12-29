@@ -313,9 +313,6 @@ def lru_cache(
     """
     An asynchronous version of :func:`functools.lru_cache`.
 
-    For callable instances with an asynchronous ``__call__`` method, the cache
-    stores the awaited result, just as it does for coroutine functions.
-
     If a synchronous function is passed, the standard library
     :func:`functools.lru_cache` is applied instead.
 
