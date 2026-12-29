@@ -216,6 +216,15 @@ class TestAsyncLRUCache:
         assert statistics.hits == 1
         assert statistics.misses == 1
 
+    async def test_cancel_owner_and_waiter(self) -> None:
+        wait = lru_cache(Event().wait)
+        async with create_task_group() as tg:
+            owner = tg.start_soon(wait)
+            waiter = tg.start_soon(wait)
+            await wait_all_tasks_blocked()
+            owner.cancel()
+            waiter.cancel()
+
     async def test_concurrent_access_entry_evicted(self) -> None:
         """
         Test that a task waiting for the lock of an entry computes the value again if
