@@ -61,7 +61,7 @@ class _MemoryObjectStreamState(Generic[T_Item]):
     waiting_receivers: OrderedDict[Event, _MemoryObjectItemReceiver[T_Item]] = field(
         init=False, default_factory=OrderedDict
     )
-    waiting_senders: OrderedDict[Event, T_Item] = field(
+    waiting_senders: OrderedDict[Event, tuple[TaskInfo | None, T_Item]] = field(
         init=False, default_factory=OrderedDict
     )
 
@@ -100,11 +100,22 @@ class MemoryObjectReceiveStream(ObjectReceiveStream[T_co], Generic[T_co]):
         if self._closed:
             raise ClosedResourceError
 
-        if self._state.waiting_senders:
-            # Get the item from the next sender
-            send_event, item = self._state.waiting_senders.popitem(last=False)
-            self._state.buffer.append(item)
-            send_event.set()
+        # Get the item from the next sender. A sender with a pending cancellation is
+        # never taken from, as it may be committed to raising it. Instead it is marked
+        # as skipped (by clearing its task info) and woken up, so that send() either
+        # unwinds with the cancellation or, if none was raised, sends the item again.
+        for send_event, (sender, item) in self._state.waiting_senders.items():
+            if sender is None:
+                continue
+
+            if sender.has_pending_cancellation():
+                self._state.waiting_senders[send_event] = (None, item)
+                send_event.set()
+            else:
+                del self._state.waiting_senders[send_event]
+                self._state.buffer.append(item)
+                send_event.set()
+                break
 
         if self._state.buffer:
             return self._state.buffer.popleft()
@@ -273,17 +284,24 @@ class MemoryObjectSendStream(ObjectSendStream[T_contra], Generic[T_contra]):
             # Wait until there's someone on the receiving end
             send_event = Event()
             self._waiters.add(send_event)
-            self._state.waiting_senders[send_event] = item
+            self._state.waiting_senders[send_event] = (get_current_task(), item)
             try:
                 await send_event.wait()
             finally:
+                skipped = False
                 if item_not_consumed := send_event in self._state.waiting_senders:
-                    del self._state.waiting_senders[send_event]
+                    sender, _ = self._state.waiting_senders.pop(send_event)
+                    skipped = sender is None
 
                 withdrawn = self._closed and send_event in self._waiters
                 self._waiters.discard(send_event)
 
             if item_not_consumed:
+                if skipped:
+                    # A receiver skipped this sender because of a pending
+                    # cancellation, but none was raised, so send the item again
+                    return await self.send(item)
+
                 raise BrokenResourceError from None
             elif withdrawn:
                 raise ClosedResourceError from None

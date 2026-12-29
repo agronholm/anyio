@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+from contextlib import suppress
 from typing import TYPE_CHECKING, NoReturn
 
 import pytest
@@ -13,8 +14,10 @@ from anyio import (
     WouldBlock,
     create_memory_object_stream,
     create_task_group,
+    get_cancelled_exc_class,
     wait_all_tasks_blocked,
 )
+from anyio.lowlevel import checkpoint
 from anyio.streams.memory import (
     MemoryObjectReceiveStream,
     MemoryObjectSendStream,
@@ -380,6 +383,197 @@ async def test_cancel_during_receive_buffered() -> None:
 
         # Since the item was not sent to the cancelled task, it should be available here
         assert receive.receive_nowait() == "item"
+
+
+async def test_cancel_during_send() -> None:
+    """
+    Test that receiving from a memory object stream when the sender that is next in
+    line has been cancelled does not consume the item of that sender.
+
+    """
+
+    async def scoped_sender(task_status: TaskStatus[CancelScope]) -> None:
+        with CancelScope() as cancel_scope:
+            task_status.started(cancel_scope)
+            await send.send("item")
+
+        assert cancel_scope.cancel_called
+
+    send, receive = create_memory_object_stream[str]()
+    with send, receive:
+        async with create_task_group() as tg:
+            sender_scope = await tg.start(scoped_sender)
+            await wait_all_tasks_blocked()
+            sender_scope.cancel()
+            with pytest.raises(WouldBlock):
+                receive.receive_nowait()
+
+
+async def test_cancel_during_send_buffered() -> None:
+    """
+    Test that receiving from a full memory object stream when the sender that is next
+    in line has been cancelled does not move the item of that sender to the buffer.
+
+    """
+
+    async def scoped_sender(task_status: TaskStatus[CancelScope]) -> None:
+        with CancelScope() as cancel_scope:
+            task_status.started(cancel_scope)
+            await send.send("cancelled")
+
+    send, receive = create_memory_object_stream[str](1)
+    with send, receive:
+        send.send_nowait("first")
+        async with create_task_group() as tg:
+            sender_scope = await tg.start(scoped_sender)
+            await wait_all_tasks_blocked()
+            sender_scope.cancel()
+            assert receive.receive_nowait() == "first"
+
+        with pytest.raises(WouldBlock):
+            receive.receive_nowait()
+
+
+@pytest.mark.parametrize("max_buffer_size", [0, 1, 3])
+async def test_cancel_during_send_live_sender_behind(max_buffer_size: int) -> None:
+    """
+    Test that receiving skips a cancelled sender but still takes the item of a live
+    sender queued behind it, exactly once.
+
+    """
+
+    async def scoped_sender(task_status: TaskStatus[CancelScope]) -> None:
+        with CancelScope() as cancel_scope:
+            task_status.started(cancel_scope)
+            try:
+                await send.send("cancelled")
+            except get_cancelled_exc_class():
+                cancelled.append(True)
+                raise
+
+    async def live_sender() -> None:
+        await send.send("live")
+        sent.append(True)
+
+    cancelled: list[bool] = []
+    sent: list[bool] = []
+    received: list[str] = []
+    send, receive = create_memory_object_stream[str](max_buffer_size)
+    with send, receive:
+        for _ in range(max_buffer_size):
+            send.send_nowait("first")
+
+        async with create_task_group() as tg:
+            sender_scope = await tg.start(scoped_sender)
+            tg.start_soon(live_sender)
+            await wait_all_tasks_blocked()
+            assert send.statistics().tasks_waiting_send == 2
+            sender_scope.cancel()
+            received.extend(
+                receive.receive_nowait() for _ in range(max_buffer_size + 1)
+            )
+
+            # Checked inside the task group so that a wrong pick fails here instead
+            # of leaving the live sender waiting forever
+            assert received == ["first"] * max_buffer_size + ["live"]
+
+        assert cancelled == [True]
+        assert sent == [True]
+        assert send.statistics().tasks_waiting_send == 0
+        with pytest.raises(WouldBlock):
+            receive.receive_nowait()
+
+
+async def test_cancel_during_send_shield_restored() -> None:
+    """
+    Test that if receive_nowait() is called while the cancellation of the sender that
+    is next in line is pending, and the sender's shield is then restored, its item is
+    either received and sent, or not received and the sender is cancelled (but never
+    both or neither).
+
+    """
+
+    async def shielded_sender() -> None:
+        with shield_scope:
+            try:
+                await send.send("item")
+            except get_cancelled_exc_class():
+                outcome.append("cancelled")
+                raise
+
+            outcome.append("sent")
+
+    outcome: list[str] = []
+    received: list[str] = []
+    shield_scope = CancelScope(shield=True)
+    send, receive = create_memory_object_stream[str]()
+    with send, receive:
+        with CancelScope() as outer_scope:
+            async with create_task_group() as tg:
+                tg.start_soon(shielded_sender)
+                await wait_all_tasks_blocked()
+                outer_scope.cancel()
+                shield_scope.shield = False
+                with pytest.raises(WouldBlock):
+                    receive.receive_nowait()
+
+                shield_scope.shield = True
+                try:
+                    # Receive once right away and, if that finds nothing, again once
+                    # the sender has had a chance to react
+                    with suppress(WouldBlock):
+                        received.append(receive.receive_nowait())
+
+                    with CancelScope(shield=True):
+                        await wait_all_tasks_blocked()
+                        if not received:
+                            with suppress(WouldBlock):
+                                received.append(receive.receive_nowait())
+
+                        await wait_all_tasks_blocked()
+
+                    assert (received, outcome) in [
+                        (["item"], ["sent"]),
+                        ([], ["cancelled"]),
+                    ]
+                finally:
+                    # Lets a stranded sender be cancelled instead of hanging the test
+                    shield_scope.shield = False
+
+
+async def test_cancel_during_send_polling_receiver() -> None:
+    """
+    Test that a receiver polling with receive_nowait() does not keep a sender with a
+    pending cancellation from being cancelled.
+
+    """
+
+    async def sender() -> None:
+        with shield_scope:
+            try:
+                await send.send("item")
+            except get_cancelled_exc_class():
+                cancelled.append(True)
+                raise
+
+    cancelled: list[bool] = []
+    shield_scope = CancelScope(shield=True)
+    send, receive = create_memory_object_stream[str]()
+    with send, receive:
+        with CancelScope() as outer_scope:
+            async with create_task_group() as tg:
+                tg.start_soon(sender)
+                await wait_all_tasks_blocked()
+                outer_scope.cancel()
+                shield_scope.shield = False
+                with CancelScope(shield=True):
+                    for _ in range(5):
+                        with suppress(WouldBlock):
+                            receive.receive_nowait()
+
+                        await checkpoint()
+
+                    assert cancelled == [True]
 
 
 async def test_close_receive_after_send() -> None:
