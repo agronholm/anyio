@@ -78,6 +78,9 @@ class TestAsyncLRUCache:
 
     async def test_wrap_async_callable_instance(self) -> None:
         class Lookup:
+            def __init__(self) -> None:
+                self._state = "ready"
+
             async def __call__(self, key: str) -> object:
                 return object()
 

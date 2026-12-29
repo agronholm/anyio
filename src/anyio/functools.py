@@ -119,7 +119,11 @@ class AsyncLRUCacheWrapper(Generic[P, T]):
         self._typed = typed
         self._always_checkpoint = always_checkpoint
         self._ttl = ttl
-        update_wrapper(self, func)
+        # Callable instances can have state that shadows cache attributes.
+        if iscoroutinefunction(func):
+            update_wrapper(self, func)
+        else:
+            update_wrapper(self, func, updated=())
 
     def _state(self) -> _LRUCacheState:
         try:
