@@ -1365,6 +1365,10 @@ class SocketStream(abc.SocketStream):
                     raise BrokenResourceError from self._protocol.exception
             elif not yielded:
                 await AsyncIOBackend.cancel_shielded_checkpoint()
+                # If the write failed at once, the transport reports it in the next
+                # event loop iteration
+                if self._protocol.exception is not None:
+                    raise BrokenResourceError from self._protocol.exception
 
     async def send_eof(self) -> None:
         try:
