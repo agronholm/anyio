@@ -935,6 +935,14 @@ class TestTCPStream:
         def serve() -> None:
             sock, _addr = server_sock.accept()
             event.wait(3)
+            # Close abortively: with unread data in the receive buffer,
+            # some kernels send RST on close while others, like illumos
+            # (see #986), close gracefully, which turns the expected
+            # BrokenResourceError into EndOfStream. A zero timeout
+            # SO_LINGER forces the abortive close everywhere.
+            sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
             sock.close()
             del sock
             gc.collect()
