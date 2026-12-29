@@ -1723,6 +1723,26 @@ class TestUncancel:
 
         assert task.cancelled()
 
+    async def test_native_cancel_not_swallowed_after_child_scope_cancel(self) -> None:
+        """A child's cancelled scope must not undo a native cancel of the host task."""
+        task = asyncio.current_task()
+        assert task
+
+        async def child() -> None:
+            tg.cancel_scope.cancel()
+            task.cancel()
+            with CancelScope() as scope:
+                scope.cancel()
+                await checkpoint()
+
+        with pytest.raises(asyncio.CancelledError):
+            async with create_task_group() as tg:
+                tg.start_soon(child)
+                await sleep_forever()
+
+        assert task.cancelling() == 1
+        task.uncancel()
+
     async def test_cancel_message_replaced(self) -> None:
         task = asyncio.current_task()
         assert task
