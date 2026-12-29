@@ -2320,24 +2320,10 @@ class TestRunner(abc.TestRunner):
         # Exceptions reported after this point can no longer be raised, so let the
         # default exception handler log them
         loop.set_exception_handler(None)
+
+        # Don't mask the exception already being raised, if there is one
         if exc_val is None:
             self._raise_async_exceptions()
-        elif self._exceptions:
-            # Exceptions raised during the shutdown have the one already being raised as
-            # their context, so break that link to avoid a reference loop
-            for exc in self._exceptions:
-                while exc.__context__ not in (None, exc_val):
-                    exc = exc.__context__
-
-                exc.__context__ = None
-
-            # Chain the exceptions to the one already being raised instead of masking it
-            while exc_val.__context__ is not None:
-                exc_val = exc_val.__context__
-
-            exc_val.__context__ = BaseExceptionGroup(
-                "Exceptions occurred in asynchronous callbacks", self._exceptions
-            )
 
     def get_loop(self) -> AbstractEventLoop:
         return self._runner.get_loop()

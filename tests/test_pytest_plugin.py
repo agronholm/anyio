@@ -999,18 +999,16 @@ def test_asyncio_runner_shutdown_exception(testdir: Pytester) -> None:
     result.stdout.fnmatch_lines(["*ValueError: shutdown error"])
 
 
-def test_asyncio_runner_shutdown_exception_chained(testdir: Pytester) -> None:
+def test_asyncio_runner_shutdown_exception_after_skip(testdir: Pytester) -> None:
     """
-    Test that exceptions reported during the shutdown of the asyncio test runner are
-    chained to the exception raised from the test instead of masking it.
+    Test that exceptions reported during the shutdown of the asyncio test runner don't
+    mask an exception already being raised from the test.
     """
     testdir.makepyfile(
         """
         import asyncio
 
         import pytest
-
-        pytestmark = pytest.mark.anyio
 
 
         @pytest.fixture
@@ -1025,12 +1023,7 @@ def test_asyncio_runner_shutdown_exception_chained(testdir: Pytester) -> None:
                 raise ValueError("shutdown error")
 
 
-        async def test_fail():
-            asyncio.create_task(fail_on_cancel())
-            await asyncio.sleep(0)
-            raise Exception("test error")
-
-
+        @pytest.mark.anyio
         async def test_skip():
             asyncio.create_task(fail_on_cancel())
             await asyncio.sleep(0)
@@ -1039,8 +1032,4 @@ def test_asyncio_runner_shutdown_exception_chained(testdir: Pytester) -> None:
     )
 
     result = testdir.runpytest(*pytest_args)
-    result.assert_outcomes(failed=1, skipped=1)
-    result.stdout.fnmatch_lines(
-        ["*| ValueError: shutdown error", "E * Exception: test error"]
-    )
-    result.stdout.no_fnmatch_line("*| Exception: test error")
+    result.assert_outcomes(skipped=1)
