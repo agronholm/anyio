@@ -820,6 +820,39 @@ class TestBlockingPortal:
 
         assert cancelled
 
+    async def test_start_task_soon_cancel_when_stopped_before_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        started = threading.Event()
+        cancelled = threading.Event()
+        never_set = Event()
+
+        async def event_waiter() -> None:
+            started.set()
+            try:
+                await never_set.wait()
+            except get_cancelled_exc_class():
+                cancelled.set()
+                raise
+
+        async with BlockingPortal() as portal:
+            original_call_func = portal._call_func
+
+            async def call_func_after_stop(*args: Any, **kwargs: Any) -> None:
+                # Force stop() between _check_running() and _call_func()'s first step.
+                await portal.stop()
+                await original_call_func(*args, **kwargs)
+
+            monkeypatch.setattr(portal, "_call_func", call_func_after_stop)
+
+            def worker() -> None:
+                future = portal.start_task_soon(event_waiter)
+                assert started.wait(5)
+                assert future.cancel()
+                assert cancelled.wait(1)
+
+            await to_thread.run_sync(worker)
+
     def test_start_task_soon_with_name(
         self, anyio_backend_name: str, anyio_backend_options: dict[str, Any]
     ) -> None:
