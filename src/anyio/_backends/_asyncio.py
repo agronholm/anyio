@@ -2631,16 +2631,52 @@ class AsyncIOBackend(AsyncBackend):
     ) -> T_Retval:
         await cls.checkpoint()
 
-        async with limiter or cls.current_default_thread_limiter():
-            with CancelScope(shield=not abandon_on_cancel) as scope:
-                context = copy_context()
-                context.run(set_current_async_library, None)
-                if abandon_on_cancel or scope._parent_scope is None:
-                    worker_scope = scope
-                else:
-                    worker_scope = scope._parent_scope
+        limiter = limiter or cls.current_default_thread_limiter()
 
-                return await _threadpool.submit(context, func, args, worker_scope)
+        # The token may outlive this call, so it can't be borrowed by the current task,
+        # or the task couldn't use the limiter again until the worker finishes
+        borrower = object()
+
+        def release_limiter(future: asyncio.Future[T_Retval]) -> None:
+            if not future.cancelled():
+                # Prevent the "exception was never retrieved" message
+                future.exception()
+
+            limiter.release_on_behalf_of(borrower)
+
+        await limiter.acquire_on_behalf_of(borrower)
+        with CancelScope(shield=not abandon_on_cancel) as scope:
+            context = copy_context()
+            context.run(set_current_async_library, None)
+            if abandon_on_cancel or scope._parent_scope is None:
+                worker_scope = scope
+            else:
+                worker_scope = scope._parent_scope
+
+            try:
+                future = _threadpool.submit(context, func, args, worker_scope)
+            except BaseException:
+                limiter.release_on_behalf_of(borrower)
+                raise
+
+            future.add_done_callback(release_limiter)
+            try:
+                # Unlike awaiting on the future directly, this doesn't cancel the future
+                # when the task is cancelled
+                await asyncio.wait([future])
+                return future.result()
+            except CancelledError:
+                # Native task cancellation bypasses the shielded cancel scope
+                while not abandon_on_cancel and not future.done():
+                    try:
+                        await asyncio.wait([future])
+                    except CancelledError:
+                        continue
+
+                raise
+            finally:
+                # Prevent a reference cycle via the traceback of the worker's exception
+                del future
 
     @classmethod
     def check_cancelled(cls) -> None:
