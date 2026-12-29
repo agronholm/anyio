@@ -5,6 +5,100 @@ This library adheres to `Semantic Versioning 2.0 <http://semver.org/>`_.
 
 .. towncrier release notes start
 
+**4.17.0**
+
+*New features*
+
+- Added :meth:`anyio.lowlevel.EventLoopToken.try_run_sync_soon` for best-effort scheduling
+  of synchronous callbacks from any thread or a Python signal handler
+  (`#1493 <https://github.com/agronholm/anyio/issues/1493>`_; PR by @davidbrochart)
+
+*Other changes*
+
+- Changed asyncio worker threads to use a shared pool across event loops. Workers now
+  remain available after an event loop closes and retire after 10 seconds of inactivity,
+  also fixing worker leaks with manually managed event loops. Other application threads
+  can continue submitting work after the main thread exits.
+  (`#1344 <https://github.com/agronholm/anyio/issues/1344>`_; PR by @davidbrochart)
+- Changed ``lru_cache()`` to match ``functools.lru_cache()`` by storing a newly computed
+  value as the most recently used one when the wrapped function returns, rather than in
+  the position the entry had when the call started, and by storing the value of a call
+  that completes after ``cache_clear()`` in the cleared cache
+  (`#1368 <https://github.com/agronholm/anyio/issues/1368>`_; PR by @breken-ai)
+- Dropped support for Python 3.10
+  (`#1458 <https://github.com/agronholm/anyio/issues/1458>`_)
+- Changed the asyncio pytest runner to include event loop callback context in exception notes when a callback fails
+  (`#1479 <https://github.com/agronholm/anyio/issues/1479>`_)
+
+*Bug fixes*
+
+- Fixed :meth:`~anyio.abc.UNIXSocketStream.send_fds` silently dropping socket objects
+  passed in ``fds`` instead of sending their file descriptors.
+  (`#send_fds_socket <https://github.com/agronholm/anyio/issues/send_fds_socket>`_; PR by @Lushiyao5)
+- Fixed race condition potentially allowing an attacker to change the access mode of an
+  arbitrary file via an attacker-created symlink during the creation of a local UNIX
+  socket when ``local_mode`` has been specified
+  (`GHSA-rj4j-hmqp-rh3q <https://github.com/agronholm/anyio/security/advisories/GHSA-rj4j-hmqp-rh3q>`_)
+  (`#socket_mode <https://github.com/agronholm/anyio/issues/socket_mode>`_)
+- Fixed buffered streams accepting a delimiter ending beyond ``receive_until()``'s
+  ``max_bytes`` limit depending on chunk boundaries.
+  (`#1340 <https://github.com/agronholm/anyio/issues/1340>`_; PR by @Aurelucien)
+- Fixed ``lru_cache()`` raising ``KeyError`` in a task that was waiting for another
+  task to compute the same entry if the entry was evicted before the waiting task got
+  to read it, and fixed ``currsize`` drifting from the actual number of cached values
+  (for example after failed calls, or when the cache was used from another event loop),
+  which permanently reduced the number of values the cache could hold
+  (`#1368 <https://github.com/agronholm/anyio/issues/1368>`_; PR by @breken-ai)
+- Fixed ``to_thread.run_sync()`` on asyncio releasing its capacity limiter token before the
+  worker thread had finished when the call was cancelled, and returning early on native task
+  cancellation even with ``abandon_on_cancel=False``
+  (`#1428 <https://github.com/agronholm/anyio/issues/1428>`_)
+- Fixed ``anyio.itertools.groupby()`` putting identical keys that don't compare equal to
+  themselves (such as ``math.nan``) in separate groups, and comparing keys in a different
+  order than ``itertools.groupby()``
+  (`#1447 <https://github.com/agronholm/anyio/issues/1447>`_; PR by @m4xkushnir)
+- Fixed reference cycle in ``to_thread.run_sync()`` on asyncio when the function raises an
+  exception
+  (`#1459 <https://github.com/agronholm/anyio/issues/1459>`_; PR by @yuvalgoor)
+- Fixed inspecting a task handle after its task finished outside an event loop, or from a
+  different backend, raising ``NoEventLoopError`` or reporting a cancellation as failure.
+  (`#1463 <https://github.com/agronholm/anyio/issues/1463>`_; PR by @BlueX888)
+- Fixed :meth:`~anyio.Path.match` rejecting the ``case_sensitive`` argument on
+  Python 3.12
+  (`#1464 <https://github.com/agronholm/anyio/issues/1464>`_; PR by @Jinyong-Li)
+- Fixed asyncio socket streams returning buffered bytes from ``receive()`` after explicit closure
+  (`#1466 <https://github.com/agronholm/anyio/issues/1466>`_; PR by @Mrun25)
+- Fixed ``dir(anyio)`` and ``dir(anyio.abc)`` omitting lazy submodules and deprecated aliases that ``getattr()`` resolves
+  (`#1471 <https://github.com/agronholm/anyio/issues/1471>`_; PR by @AaronG18)
+- Fixed worker threads abandoned on cancellation blocking interpreter shutdown on asyncio,
+  by making asyncio worker threads daemonic, as they are on Trio
+  (`#1476 <https://github.com/agronholm/anyio/issues/1476>`_)
+- Fixed ``InvalidStateError`` being reported to the event loop's exception handler when a
+  UNIX socket became ready just as a receive, send, connect or accept operation on it was
+  cancelled on the asyncio backend
+  (`#1480 <https://github.com/agronholm/anyio/issues/1480>`_; PR by @Lillecarl)
+- Fixed a path-like ``command`` passed to ``run_process()`` or ``open_process()`` being
+  executed through the shell, allowing command injection via shell metacharacters in the
+  path
+  (`#1501 <https://github.com/agronholm/anyio/issues/1501>`_)
+- Fixed the permissions of UNIX sockets created with an explicit ``mode`` being
+  masked by the umask on Linux (the requested mode is now restored after binding;
+  abstract namespace sockets, which have no file on disk, are unaffected)
+  (`#1504 <https://github.com/agronholm/anyio/issues/1504>`_; PR by @tony1233200)
+- Fixed ``BlockingPortal.start_task()`` raising ``concurrent.futures.InvalidStateError``
+  instead of ``RuntimeError`` when the task calls ``task_status.started()`` twice, like
+  ``TaskGroup.start()`` does
+  (`#1519 <https://github.com/agronholm/anyio/issues/1519>`_; PR by @Yasser-Ameur)
+- Fixed ``MultiListener.aclose()`` leaving listeners open when closing another listener
+  raises an exception or is cancelled
+  (`#1520 <https://github.com/agronholm/anyio/issues/1520>`_; PR by @PriyansuMaurya)
+- Fixed the pytest plugin failing a single test, instead of stopping the session, when
+  ``KeyboardInterrupt`` was raised inside a task group in a test or in an async fixture
+  (`#1523 <https://github.com/agronholm/anyio/issues/1523>`_; PR by @Yasser-Ameur)
+- Fixed the pytest plugin discarding exceptions reported during the shutdown of the asyncio
+  test runner (e.g. from leftover tasks or async generators) instead of raising them
+  (`#1534 <https://github.com/agronholm/anyio/issues/1534>`_; PR by @EmmanuelNiyonshuti)
+
 **4.16.0**
 
 *New features*

@@ -1,2 +1,0 @@
-Fixed :meth:`~anyio.Path.match` rejecting the ``case_sensitive`` argument on
-Python 3.12

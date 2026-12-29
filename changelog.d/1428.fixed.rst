@@ -1,3 +1,0 @@
-Fixed ``to_thread.run_sync()`` on asyncio releasing its capacity limiter token before the
-worker thread had finished when the call was cancelled, and returning early on native task
-cancellation even with ``abandon_on_cancel=False``
