@@ -1,0 +1,2 @@
+Fixed ``send()`` on asyncio TCP sockets returning normally when the write failed
+immediately, for example because the peer had already reset the connection

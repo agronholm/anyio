@@ -8,6 +8,7 @@ import io
 import os
 import platform
 import re
+import select
 import socket
 import stat
 import struct
@@ -837,6 +838,25 @@ class TestTCPStream:
                     await stream.send(b"foo")
 
             assert exc_info.value.__cause__ is not None
+
+    async def test_send_raises_if_write_fails_immediately(
+        self, family: AnyIPAddressFamily, request: FixtureRequest
+    ) -> None:
+        """Regression test for https://github.com/agronholm/anyio/issues/1595."""
+        server_sock = socket.create_server(("localhost", 0), family=family)
+        request.addfinalizer(server_sock.close)
+        server_addr = server_sock.getsockname()[:2]
+
+        async with await connect_tcp(*server_addr) as stream:
+            client_sock, _ = server_sock.accept()
+            client_sock.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            client_sock.close()
+            # Wait until the reset has reached this end
+            select.select([stream.extra(SocketAttribute.raw_socket)], [], [])
+            with pytest.raises(BrokenResourceError):
+                await stream.send(b"foo")
 
     async def test_connect_tcp_with_tls(
         self,
