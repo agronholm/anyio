@@ -471,6 +471,35 @@ async def test_cancel_wait_on_thread() -> None:
     assert future.result(5)
 
 
+async def test_abandoned_thread_holds_limiter_token() -> None:
+    limiter = CapacityLimiter(2)
+    started = Event()
+    release = threading.Event()
+
+    def worker() -> None:
+        from_thread.run_sync(started.set)
+        release.wait(5)
+
+    async def cancel_when_started() -> None:
+        await started.wait()
+        tg.cancel_scope.cancel()
+
+    try:
+        async with create_task_group() as tg:
+            tg.start_soon(cancel_when_started)
+            await to_thread.run_sync(worker, abandon_on_cancel=True, limiter=limiter)
+
+        assert limiter.borrowed_tokens == 1
+
+        # The task that abandoned the thread must still be able to use the limiter
+        await to_thread.run_sync(bool, limiter=limiter)
+    finally:
+        release.set()
+
+    while limiter.borrowed_tokens:
+        await checkpoint()
+
+
 async def test_deprecated_cancellable_param() -> None:
     with pytest.warns(DeprecationWarning, match="The `cancellable=`"):
         await to_thread.run_sync(bool, cancellable=True)
@@ -500,6 +529,33 @@ async def test_asyncio_cancel_native_task() -> None:
         await wait_all_tasks_blocked()
         assert task is not None
         task.cancel()
+
+
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_asyncio_cancel_native_task_without_abandoning() -> None:
+    limiter = CapacityLimiter(1)
+    started = Event()
+    release = threading.Event()
+
+    def worker() -> None:
+        from_thread.run_sync(started.set)
+        release.wait(5)
+
+    task = asyncio.create_task(to_thread.run_sync(worker, limiter=limiter))
+    await started.wait()
+    try:
+        for _ in range(2):
+            task.cancel()
+            await wait_all_tasks_blocked()
+            assert not task.done()
+            assert limiter.borrowed_tokens == 1
+    finally:
+        release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert limiter.borrowed_tokens == 0
 
 
 @pytest.mark.parametrize("anyio_backend", asyncio_params)
