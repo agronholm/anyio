@@ -816,7 +816,9 @@ async def test_run_sync_worker_cyclic_references() -> None:
 
 @skipif_pypy_mark
 @pytest.mark.parametrize("anyio_backend", asyncio_params)
-async def test_run_sync_worker_exception_cyclic_references() -> None:
+async def test_run_sync_worker_exception_cyclic_references(
+    asyncio_worker_pool: Any,
+) -> None:
     def raise_error() -> NoReturn:
         raise ValueError("foo")
 
@@ -825,6 +827,10 @@ async def test_run_sync_worker_exception_cyclic_references() -> None:
         await to_thread.run_sync(raise_error)
     except ValueError as e:
         exc = e
+
+    # The worker thread may still hold references to the exception at this point
+    for worker in asyncio_worker_pool.workers:
+        worker.queue.join()
 
     await checkpoint()
     assert isinstance(exc, ValueError)
