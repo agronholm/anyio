@@ -6,9 +6,9 @@ The latest major/minor versions will get security updates and bug fixes.
 Earlier versions are unsupported.
 
 | Version | Supported          |
-| ------- | ------------------ |
-| 4.16.x   | :white_check_mark: |
-| < 4.16.0 | :x:                |
+| ------------------ | ------------------ |
+| latest major.minor| :white_check_mark: |
+| anything earlier | :x:                |
 
 ## Reporting a Vulnerability
 
