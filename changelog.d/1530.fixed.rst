@@ -1,0 +1,2 @@
+Fixed ``to_process.run_sync()`` failing to initialize worker processes when the
+parent process was started with ``python -m`` and the main module uses relative imports

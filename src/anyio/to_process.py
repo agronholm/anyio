@@ -159,9 +159,13 @@ async def run_sync(  # type: ignore[return-value]
                         f"Worker process returned unexpected response: {message!r}"
                     )
 
-                main_module_path = getattr(sys.modules["__main__"], "__file__", None)
+                main_module = sys.modules["__main__"]
+                main_module_path = getattr(main_module, "__file__", None)
+                main_module_name = getattr(
+                    getattr(main_module, "__spec__", None), "name", None
+                )
                 pickled = pickle.dumps(
-                    ("init", sys.path, main_module_path),
+                    ("init", sys.path, main_module_path, main_module_name),
                     protocol=pickle.HIGHEST_PROTOCOL,
                 )
                 await send_raw_command(pickled)
@@ -226,20 +230,29 @@ def process_worker() -> None:
                     exception = exc
             elif command == "init":
                 main_module_path: str | None
-                sys.path, main_module_path = args
+                main_module_name: str | None
+                sys.path, main_module_path, main_module_name = args
                 del sys.modules["__main__"]
-                if main_module_path and os.path.isfile(main_module_path):
-                    # Load the parent's main module but as __mp_main__ instead of
-                    # __main__ (like multiprocessing does) to avoid infinite recursion
-                    try:
-                        main = ModuleType("__mp_main__")
+                # Load the parent's main module as __mp_main__ instead of __main__
+                # (like multiprocessing does) to avoid infinite recursion
+                try:
+                    if main_module_name and main_module_name != "__main__":
+                        main_content = runpy.run_module(
+                            main_module_name, run_name="__mp_main__", alter_sys=True
+                        )
+                    elif main_module_path and os.path.isfile(main_module_path):
                         main_content = runpy.run_path(
                             main_module_path, run_name="__mp_main__"
                         )
+                    else:
+                        main_content = None
+
+                    if main_content is not None:
+                        main = ModuleType("__mp_main__")
                         main.__dict__.update(main_content)
                         sys.modules["__main__"] = sys.modules["__mp_main__"] = main
-                    except BaseException as exc:
-                        exception = exc
+                except BaseException as exc:
+                    exception = exc
         try:
             if exception is not None:
                 status = b"EXCEPTION"

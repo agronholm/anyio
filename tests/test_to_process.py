@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import time
 from functools import partial
@@ -151,6 +152,7 @@ async def test_nonexistent_main_module(
     script_path = tmp_path / "badscript"
     script_path.touch()
     monkeypatch.setattr("__main__.__file__", str(script_path / "__main__.py"))
+    monkeypatch.setattr("__main__.__spec__", None, raising=False)
     await to_process.run_sync(os.getpid)
 
 
@@ -172,4 +174,34 @@ async def test_entrypoint_main_module(monkeypatch: MonkeyPatch, tmp_path: Path) 
     script_path = tmp_path / "my-entrypoint"
     script_path.write_text("foo=3")
     monkeypatch.setattr("__main__.__file__", str(script_path))
+    monkeypatch.setattr("__main__.__spec__", None, raising=False)
     assert await to_process.run_sync(_check_main_importable) == 3
+
+
+def test_module_main_relative_import(tmp_path: Path) -> None:
+    """
+    Test that worker process creation succeeds when the main module is executed with
+    ``python -m`` and performs a relative import. Regression test for #1530.
+    """
+
+    pkg = tmp_path / "mypkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "helper.py").write_text("def double(x: int) -> int:\n    return x * 2\n")
+    (pkg / "main.py").write_text(
+        "import anyio\n"
+        "from anyio import to_process\n"
+        "from .helper import double\n\n"
+        "def run_double(x: int) -> int:\n"
+        "    return double(x)\n\n"
+        "async def main() -> None:\n"
+        "    assert await to_process.run_sync(run_double, 21) == 42\n\n"
+        "if __name__ == '__main__':\n"
+        "    anyio.run(main)\n"
+    )
+    subprocess.run(
+        [sys.executable, "-m", "mypkg.main"],
+        cwd=tmp_path,
+        check=True,
+        timeout=15,
+    )
