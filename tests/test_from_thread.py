@@ -138,6 +138,19 @@ async def test_cancelscope_propagation() -> None:
     assert cancel_scope.cancelled_caught
 
 
+@pytest.mark.parametrize("cancel_parent", [False, True], ids=["scope", "parent"])
+async def test_cancelscope_propagation_after_delivery(cancel_parent: bool) -> None:
+    def worker() -> None:
+        from_thread.run_sync(cancelled_scope.cancel)
+        from_thread.run(checkpoint)
+
+    with CancelScope() as outer_scope, CancelScope() as inner_scope:
+        cancelled_scope = outer_scope if cancel_parent else inner_scope
+        await to_thread.run_sync(worker)
+
+    assert cancelled_scope.cancelled_caught
+
+
 async def test_cancelscope_propagation_when_abandoned() -> None:
     host_cancelled_event = Event()
     completed_event = Event()
