@@ -249,13 +249,13 @@ class BlockingPortal:
         kwargs: dict[str, Any],
         future: Future[T_Retval],
     ) -> None:
-        event_loop_thread_id = self._event_loop_thread_id
+        event_loop_thread_id = get_ident()
 
         def callback(f: Future[T_Retval]) -> None:
             if f.cancelled():
                 if event_loop_thread_id == get_ident():
                     scope.cancel("the future was cancelled")
-                elif event_loop_thread_id is not None:
+                else:
                     try:
                         self._token.backend_class.try_run_sync_soon(
                             scope.cancel,

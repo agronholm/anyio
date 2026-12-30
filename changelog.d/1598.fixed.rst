@@ -1,0 +1,1 @@
+Fixed cancelling ``BlockingPortal`` tasks submitted concurrently with ``stop()``
