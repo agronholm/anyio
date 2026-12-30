@@ -91,6 +91,14 @@ class TestFileReadStream:
             file = stream.extra(FileStreamAttribute.file)
             assert file.fileno() == fileno
 
+    def test_path_for_file_opened_by_descriptor(self, file_path: Path) -> None:
+        with (
+            file_path.open("rb") as original,
+            open(original.fileno(), "rb", closefd=False) as file,
+        ):
+            stream = FileReadStream(file)
+            assert stream.extra(FileStreamAttribute.path, None) is None
+
 
 class TestFileWriteStream:
     @pytest.fixture
