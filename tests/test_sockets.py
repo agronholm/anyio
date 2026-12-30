@@ -1891,6 +1891,24 @@ class TestUNIXStream:
         with pytest.raises(ClosedResourceError):
             await stream.send(b"foo")
 
+    async def test_send_empty_after_close(
+        self, server_sock: socket.socket, socket_path: Path
+    ) -> None:
+        async with await connect_unix(socket_path) as stream:
+            await stream.aclose()
+            with pytest.raises(ClosedResourceError):
+                await stream.send(b"")
+
+    async def test_send_empty_checkpoints(
+        self, server_sock: socket.socket, socket_path: Path
+    ) -> None:
+        async with await connect_unix(socket_path) as stream:
+            with CancelScope() as scope:
+                scope.cancel()
+                await stream.send(b"")
+
+            assert scope.cancelled_caught
+
     @pytest.mark.parametrize("anyio_backend", asyncio_params)
     @pytest.mark.parametrize("operation", ["receive", "send"])
     async def test_ready_in_the_iteration_that_cancels(

@@ -498,13 +498,15 @@ class SocketStream(_TrioSocketMixin, abc.SocketStream):
     async def send(self, item: bytes) -> None:
         with self._send_guard:
             view = memoryview(item)
-            while view:
+            while True:
                 try:
                     bytes_sent = await self._trio_socket.send(view)
                 except BaseException as exc:
                     self._convert_socket_error(exc)
 
                 view = view[bytes_sent:]
+                if not view:
+                    return
 
     async def send_eof(self) -> None:
         self._trio_socket.shutdown(socket.SHUT_WR)
