@@ -111,7 +111,10 @@ Text streams
 ------------
 
 Text streams wrap existing receive/send streams and encode/decode strings to bytes and
-vice versa.
+vice versa. A stateful encoder may buffer the last part of the text (for example, the
+final label of a domain name when using IDNA). Closing a text send stream or calling
+:meth:`~.streams.text.TextStream.send_eof` sends any remaining encoded bytes before the
+underlying stream closes or signals end of file.
 
 Example:
 
