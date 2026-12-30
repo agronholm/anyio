@@ -207,7 +207,11 @@ class TLSStream(ByteStream):
                 except OSError as exc:
                     self._read_bio.write_eof()
                     self._write_bio.write_eof()
+                    self._broken = True
                     raise BrokenResourceError from exc
+                except BrokenResourceError:
+                    self._broken = True
+                    raise
                 else:
                     self._read_bio.write(data)
             except ssl.SSLWantWriteError:
@@ -215,6 +219,7 @@ class TLSStream(ByteStream):
             except ssl.SSLSyscallError as exc:
                 self._read_bio.write_eof()
                 self._write_bio.write_eof()
+                self._broken = True
                 raise BrokenResourceError from exc
             except ssl.SSLError as exc:
                 self._read_bio.write_eof()
@@ -223,6 +228,7 @@ class TLSStream(ByteStream):
                     exc.strerror and "UNEXPECTED_EOF_WHILE_READING" in exc.strerror
                 ):
                     if self.standard_compatible:
+                        self._broken = True
                         raise BrokenResourceError from exc
                     else:
                         raise EndOfStream from None
