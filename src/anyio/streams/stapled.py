@@ -54,8 +54,9 @@ class StapledByteStream(ByteStream):
         await self.send_stream.aclose()
 
     async def aclose(self) -> None:
-        await self.send_stream.aclose()
-        await self.receive_stream.aclose()
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(self.receive_stream.aclose)
+            stack.push_async_callback(self.send_stream.aclose)
 
     @property
     def extra_attributes(self) -> Mapping[Any, Callable[[], Any]]:
@@ -100,8 +101,9 @@ class StapledObjectStream(ObjectStream[T_Item], Generic[T_Item]):
         await self.send_stream.aclose()
 
     async def aclose(self) -> None:
-        await self.send_stream.aclose()
-        await self.receive_stream.aclose()
+        async with AsyncExitStack() as stack:
+            stack.push_async_callback(self.receive_stream.aclose)
+            stack.push_async_callback(self.send_stream.aclose)
 
     @property
     def extra_attributes(self) -> Mapping[Any, Callable[[], Any]]:

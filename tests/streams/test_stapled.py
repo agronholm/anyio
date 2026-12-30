@@ -95,6 +95,20 @@ class TestStapledByteStream:
         with pytest.raises(ClosedResourceError):
             await stapled.send(b"")
 
+    async def test_aclose_closes_receive_stream_on_send_error(
+        self, receive_stream: DummyByteReceiveStream
+    ) -> None:
+        class FailingSendStream(DummyByteSendStream):
+            async def aclose(self) -> None:
+                raise RuntimeError("close failed")
+
+        stapled = StapledByteStream(FailingSendStream(), receive_stream)
+        with pytest.raises(RuntimeError, match="close failed"):
+            await stapled.aclose()
+
+        with pytest.raises(ClosedResourceError):
+            await receive_stream.receive()
+
     @pytest.mark.parametrize("max_bytes", [0, -1])
     async def test_receive_invalid_max_bytes(
         self, stapled: StapledByteStream, max_bytes: int
@@ -239,3 +253,17 @@ class TestStapledObjectStream:
             await stapled.receive()
         with pytest.raises(ClosedResourceError):
             await stapled.send(b"")  # type: ignore[arg-type]
+
+    async def test_aclose_closes_receive_stream_on_send_error(
+        self, receive_stream: DummyObjectReceiveStream[str]
+    ) -> None:
+        class FailingSendStream(DummyObjectSendStream[str]):
+            async def aclose(self) -> None:
+                raise RuntimeError("close failed")
+
+        stapled = StapledObjectStream(FailingSendStream(), receive_stream)
+        with pytest.raises(RuntimeError, match="close failed"):
+            await stapled.aclose()
+
+        with pytest.raises(ClosedResourceError):
+            await receive_stream.receive()
