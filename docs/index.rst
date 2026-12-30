@@ -26,6 +26,7 @@ The manual
    testing
    api
    migration
+   porting-from-asyncio
    why
    faq
    support
