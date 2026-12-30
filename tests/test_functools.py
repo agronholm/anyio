@@ -76,6 +76,17 @@ class TestAsyncLRUCache:
             "ttl": 3,
         }
 
+    async def test_wrap_async_callable_instance(self) -> None:
+        class Lookup:
+            def __init__(self) -> None:
+                self._state = "ready"
+
+            async def __call__(self, key: str) -> object:
+                return object()
+
+        lookup = lru_cache(Lookup())
+        assert await lookup("key") is await lookup("key")
+
     def test_wrap_sync_callable(self) -> None:
         @lru_cache(maxsize=10, typed=True)
         def func(x: int) -> int:
