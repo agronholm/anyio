@@ -89,6 +89,18 @@ async def test_send_encoding_error() -> None:
     receive_stream.close()
 
 
+async def test_retry_after_encoding_error() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](1)
+    with send_stream, receive_stream:
+        sender = TextSendStream(send_stream, encoding="iso2022_jp")
+        receiver = TextReceiveStream(receive_stream, encoding="iso2022_jp")
+        with pytest.raises(UnicodeEncodeError):
+            await sender.send("日本😀")
+
+        await sender.send("日本")
+        assert await receiver.receive() == "日本"
+
+
 @pytest.mark.parametrize("encoding", ["utf-16", "utf-32", "utf-8-sig"])
 async def test_send_bom_emitted_only_once(encoding: str) -> None:
     """

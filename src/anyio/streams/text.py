@@ -110,7 +110,15 @@ class TextSendStream(ObjectSendStream[str]):
         self._encoder = encoder_class(errors=self.errors)
 
     async def send(self, item: str) -> None:
-        encoded = self._encoder.encode(item)
+        # A stateful encoder can change modes before encountering an
+        # unencodable character, but the peer never receives those bytes.
+        state = self._encoder.getstate()
+        try:
+            encoded = self._encoder.encode(item)
+        except UnicodeEncodeError:
+            self._encoder.setstate(state)
+            raise
+
         await self.transport_stream.send(encoded)
 
     async def aclose(self) -> None:
