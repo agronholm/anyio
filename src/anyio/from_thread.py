@@ -41,7 +41,7 @@ from ._core._eventloop import (
 from ._core._eventloop import run as run_eventloop
 from ._core._exceptions import NoEventLoopError, RunFinishedError
 from ._core._synchronization import Event
-from ._core._tasks import CancelScope, create_task_group
+from ._core._tasks import CancelScope, TaskHandle, create_task_group
 from .abc._tasks import TaskStatus
 from .lowlevel import EventLoopToken, current_token
 
@@ -269,7 +269,11 @@ class BlockingPortal:
 
         try:
             retval_or_awaitable = func(*args, **kwargs)
-            if isawaitable(retval_or_awaitable):
+            # A TaskHandle is awaitable, but awaiting it would make call() block until
+            # the spawned task finishes, so return it as a plain value instead
+            if isawaitable(retval_or_awaitable) and not isinstance(
+                retval_or_awaitable, TaskHandle
+            ):
                 with CancelScope() as scope:
                     future.add_done_callback(callback)
                     retval = await retval_or_awaitable
@@ -287,7 +291,9 @@ class BlockingPortal:
                 raise
         else:
             if future.set_running_or_notify_cancel():
-                future.set_result(retval)
+                # A TaskHandle can pass through unawaited (see above), but call() keeps
+                # its declared T_Retval return type
+                future.set_result(cast(T_Retval, retval))
         finally:
             scope = None  # type: ignore[assignment]
 

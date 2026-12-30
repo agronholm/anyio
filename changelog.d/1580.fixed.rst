@@ -1,0 +1,1 @@
+Fixed :meth:`BlockingPortal.call` blocking until a task started via ``TaskGroup.start_soon`` finished, instead of returning the :class:`TaskHandle` right away
