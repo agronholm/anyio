@@ -1,0 +1,2 @@
+Changed ``anyio.lowlevel.cancel_shielded_checkpoint()`` to be faster on asyncio by not
+creating a cancel scope on each call
