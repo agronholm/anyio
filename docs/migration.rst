@@ -1,3 +1,167 @@
+Migrating from asyncio
+======================
+
+.. py:currentmodule:: anyio
+
+AnyIO runs on top of asyncio, but it replaces asyncio's unstructured primitives with
+structured, backend-neutral ones. This guide covers the most common translation
+patterns for libraries that already use asyncio and want to run on both asyncio and
+Trio.
+
+The short version:
+
+============================  =============================================
+asyncio                       AnyIO
+============================  =============================================
+``asyncio.create_task()``     ``TaskGroup.start_soon()``
+``asyncio.gather()``          a task group
+``asyncio.wait_for()``        :func:`fail_after` / :func:`move_on_after`
+``asyncio.sleep()``           :func:`sleep`
+``asyncio.Lock()``            :class:`Lock`
+``asyncio.Semaphore()``       :class:`Semaphore`
+``asyncio.Condition()``       :class:`Condition`
+``asyncio.Event()``           :class:`Event`
+``asyncio.Queue()``           :func:`create_memory_object_stream`
+``asyncio.to_thread()``       :func:`~anyio.to_thread.run_sync`
+``asyncio.Protocol``          :class:`~anyio.abc.ByteStream`
+============================  =============================================
+
+Orphan tasks and structured concurrency
+---------------------------------------
+
+``asyncio.create_task()`` starts a task that nobody owns. If it raises, the exception
+is only reported when the task is awaited or garbage collected, and if the surrounding
+function exits the task keeps running. AnyIO replaces this with a task group: the
+``async with`` block does not exit until every child task has finished, and an
+exception in a child cancels its siblings and is raised from the block as an
+exception group.
+
+Consider a background poller that is cancelled when the main work finishes::
+
+    async def main():
+        task = asyncio.create_task(poll())
+        try:
+            await do_work()
+        finally:
+            task.cancel()
+            await task
+
+With AnyIO, the task group owns the task and cancels it when the block exits::
+
+    async def main():
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(poll)
+            await do_work()
+            tg.cancel_scope.cancel()
+
+``start_soon()`` returns no task object. To collect a result, write it to a variable
+from the child, send it through a memory object stream, or use a future from the
+threading layer. If you only need to wait for a fixed set of independent operations,
+replace ``asyncio.gather()`` with a task group and let the results be stored by the
+child functions.
+
+Since a task group always waits for its children, a task that should outlive the
+current function belongs at a higher level of the call stack, or in an
+`anyio.from_thread.BlockingPortal` when it must cross a thread boundary. Do not
+"detach" a task by keeping a reference to the task object; that recreates the orphan
+task problem AnyIO is designed to avoid.
+
+Transports and protocols
+------------------------
+
+asyncio's transport/protocol API is callback based: a ``Protocol`` receives
+``connection_made()``, ``data_received()`` and ``connection_lost()`` callbacks, and a
+``Transport`` sends data. AnyIO exposes streams instead. A stream has ``send()``,
+``receive()`` and ``aclose()`` methods and is read sequentially, which makes the
+control flow explicit.
+
+An asyncio echo client might look like this::
+
+    class EchoProtocol(asyncio.Protocol):
+        def connection_made(self, transport):
+            self.transport = transport
+            self.transport.write(b"hello")
+
+        def data_received(self, data):
+            print(data)
+            self.transport.close()
+
+    loop = asyncio.get_running_loop()
+    await loop.create_connection(EchoProtocol, "example.com", 7)
+
+The AnyIO version uses :func:`connect_tcp`::
+
+    stream = await anyio.connect_tcp("example.com", 7)
+    await stream.send(b"hello")
+    print(await stream.receive())
+    await stream.aclose()
+
+For a protocol that continuously reads and writes, start two tasks in a task group:
+one loops over ``receive()`` and one calls ``send()``. For TLS, wrap the stream with
+:meth:`anyio.streams.tls.TLSStream.wrap`; for a Unix socket, use
+:func:`connect_unix`. The stream interfaces are declared in :class:`~anyio.abc.ByteStream`
+and :class:`~anyio.abc.SocketStream`.
+
+Queues
+------
+
+:class:`asyncio.Queue` combines the producer and consumer ends in one object and has
+an unbounded buffer by default. AnyIO uses memory object streams: a pair of endpoints
+with an explicit buffer size.
+
+An asyncio queue::
+
+    queue = asyncio.Queue()
+    await queue.put(item)
+    item = await queue.get()
+
+The AnyIO equivalent::
+
+    send, receive = anyio.create_memory_object_stream[str](max_buffer_size=0)
+    await send.send(item)
+    item = await receive.receive()
+
+``max_buffer_size=0`` means a rendezvous: ``send()`` waits until a receiver calls
+``receive()``. Use a positive number to buffer, or ``math.inf`` for an unbounded
+stream. Call ``send.aclose()`` when no more items will be produced; a receiver then
+gets :exc:`~anyio.EndOfStream` once the buffer is drained. If the receiver closes
+first, the sender gets :exc:`~anyio.BrokenResourceError`. Use ``send.clone()`` when
+several producers share one stream, and ``receive.clone()`` for several consumers.
+
+Lack of ``Event.clear()``
+-------------------------
+
+AnyIO's :class:`Event` has no ``clear()`` method, unlike :class:`asyncio.Event`. This
+is deliberate: clearing an event is racy, because a task that is about to wait can
+miss the transition and wait for the next ``set()``. The replacement is to create a
+new event instead of reusing an old one::
+
+    event = anyio.Event()
+    ...
+    event = anyio.Event()  # replace the event instead of clearing it
+
+If many tasks wait on the same event, keep the event object in a shared location and
+replace it after it has been set and its waiters have observed it. Tasks that already
+captured the old object are woken by its ``set()``; new waiters wait on the new
+object.
+
+For repeated notifications, a memory object stream is usually a better fit::
+
+    send, receive = anyio.create_memory_object_stream[None](max_buffer_size=0)
+
+    async def notifier():
+        while True:
+            await anyio.sleep(1)
+            await send.send(None)
+
+    async def worker():
+        async for _ in receive:
+            await do_one_unit_of_work()
+
+Each ``send()`` wakes exactly one ``receive()``, so no notification is lost to a
+clear/set race. For a condition that many tasks must observe at once, use
+:class:`Condition` and notify all waiters.
+
 Migrating from AnyIO 3 to AnyIO 4
 =================================
 
