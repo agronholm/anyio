@@ -5,6 +5,7 @@ import asyncio
 import concurrent.futures
 import math
 import os
+import signal
 import socket
 import sys
 import threading
@@ -2209,6 +2210,7 @@ class _SignalReceiver:
         self._signal_queue: deque[Signals] = deque()
         self._future: asyncio.Future = asyncio.Future()
         self._handled_signals: set[Signals] = set()
+        self._previous_handlers: dict[Signals, Any] = {}
 
     def _deliver(self, signum: Signals) -> None:
         self._signal_queue.append(signum)
@@ -2217,6 +2219,7 @@ class _SignalReceiver:
 
     def __enter__(self) -> Self:
         for sig in set(self._signals):
+            self._previous_handlers[sig] = signal.getsignal(sig)
             self._loop.add_signal_handler(sig, self._deliver, sig)
             self._handled_signals.add(sig)
 
@@ -2230,6 +2233,8 @@ class _SignalReceiver:
     ) -> None:
         for sig in self._handled_signals:
             self._loop.remove_signal_handler(sig)
+            if sig in self._previous_handlers:
+                signal.signal(sig, self._previous_handlers[sig])
 
     def __aiter__(self) -> _SignalReceiver:
         return self
