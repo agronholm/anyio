@@ -153,6 +153,16 @@ class TestSpooledTemporaryFile:
             await stf.write(b"x")
             assert stf._rolled
 
+    @pytest.mark.parametrize("max_size", [1024, 10])
+    async def test_readline_size_readlines_hint(self, max_size: int) -> None:
+        async with SpooledTemporaryFile[bytes](max_size=max_size) as stf:
+            await stf.write(b"alpha line\nbeta line\ngamma line\n")
+            assert stf._rolled == (max_size == 10)
+            await stf.seek(0)
+            assert await stf.readline(3) == b"alp"
+            await stf.seek(0)
+            assert await stf.readlines(6) == [b"alpha line\n"]
+
     async def test_readinto(self) -> None:
         async with SpooledTemporaryFile(max_size=1024, mode="w+b") as stf:
             await stf.write(b"hello world")

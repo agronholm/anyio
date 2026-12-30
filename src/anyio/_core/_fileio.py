@@ -120,11 +120,11 @@ class AsyncFile(AsyncResource, Generic[AnyStr]):
     async def read1(self: AsyncFile[bytes], size: int = -1) -> bytes:
         return await to_thread.run_sync(self._fp.read1, size, limiter=self._limiter)
 
-    async def readline(self) -> AnyStr:
-        return await to_thread.run_sync(self._fp.readline, limiter=self._limiter)
+    async def readline(self, size: int = -1) -> AnyStr:
+        return await to_thread.run_sync(self._fp.readline, size, limiter=self._limiter)
 
-    async def readlines(self) -> list[AnyStr]:
-        return await to_thread.run_sync(self._fp.readlines, limiter=self._limiter)
+    async def readlines(self, hint: int = -1) -> list[AnyStr]:
+        return await to_thread.run_sync(self._fp.readlines, hint, limiter=self._limiter)
 
     async def readinto(self: AsyncFile[bytes], b: WriteableBuffer) -> int:
         return await to_thread.run_sync(self._fp.readinto, b, limiter=self._limiter)
