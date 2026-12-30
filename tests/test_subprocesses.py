@@ -5,7 +5,7 @@ import platform
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from subprocess import DEVNULL, CalledProcessError
+from subprocess import DEVNULL, PIPE, CalledProcessError
 from textwrap import dedent
 from typing import Any
 
@@ -50,6 +50,27 @@ async def test_run_process(
     process = await run_process(command, input=b"abc")
     assert process.returncode == 0
     assert process.stdout.rstrip() == b"cba"
+
+
+async def test_run_process_stdin_pipe_without_input(
+    event_loop_implementation_name: str | None,
+) -> None:
+    if event_loop_implementation_name == "winloop":
+        pytest.skip(reason="winloop produces a non-zero exit with status 1")
+
+    # With stdin=PIPE and no input, the pipe must still be closed so the
+    # child sees EOF instead of blocking on stdin forever
+    with fail_after(10):
+        result = await run_process(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.write(repr(sys.stdin.buffer.read()))",
+            ],
+            stdin=PIPE,
+        )
+
+    assert result.stdout == b"b''"
 
 
 async def test_pathlike_command_not_passed_to_shell(tmp_path: Path) -> None:
