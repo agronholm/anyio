@@ -417,6 +417,7 @@ class TestTCPStream:
             await stream.send(b"hello, ")
             await stream.send(b"world\n")
             await stream.send_eof()
+            await stream.send_eof()
             response = await stream.receive()
 
         thread.join()
@@ -1714,6 +1715,7 @@ class TestUNIXStream:
             thread.start()
             await stream.send(b"hello, ")
             await stream.send(b"world\n")
+            await stream.send_eof()
             await stream.send_eof()
             response = await stream.receive()
 

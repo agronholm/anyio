@@ -507,7 +507,9 @@ class SocketStream(_TrioSocketMixin, abc.SocketStream):
                 view = view[bytes_sent:]
 
     async def send_eof(self) -> None:
-        self._trio_socket.shutdown(socket.SHUT_WR)
+        # On macOS, calling shutdown() a second time raises ENOTCONN
+        if not self._trio_socket.did_shutdown_SHUT_WR:
+            self._trio_socket.shutdown(socket.SHUT_WR)
 
 
 class UNIXSocketStream(SocketStream, abc.UNIXSocketStream):
