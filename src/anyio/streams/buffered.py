@@ -39,8 +39,8 @@ class BufferedByteReceiveStream(ByteReceiveStream):
     _closed: bool = field(init=False, default=False)
 
     async def aclose(self) -> None:
-        await self.receive_stream.aclose()
         self._closed = True
+        await self.receive_stream.aclose()
 
     @property
     def buffer(self) -> bytes:
