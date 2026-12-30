@@ -1,0 +1,2 @@
+Improved the performance of ``TaskGroup.start_soon()`` and ``TaskGroup.start()`` by creating
+the task handle's cancel scope and event only once
