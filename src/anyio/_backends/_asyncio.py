@@ -3,9 +3,9 @@ from __future__ import annotations
 import array
 import asyncio
 import concurrent.futures
-import signal
 import math
 import os
+import signal
 import socket
 import sys
 import threading
