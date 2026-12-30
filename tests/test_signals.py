@@ -35,6 +35,22 @@ async def test_receive_signals() -> None:
             assert sigusr2 == signal.Signals.SIGUSR2
 
 
+async def test_signal_handlers_restored() -> None:
+    original_handler = signal.getsignal(signal.SIGUSR1)
+
+    def custom_handler(signum: int, frame: object) -> None:
+        pass
+
+    signal.signal(signal.SIGUSR1, custom_handler)
+    try:
+        with open_signal_receiver(signal.SIGUSR1):
+            pass
+
+        assert signal.getsignal(signal.SIGUSR1) is custom_handler
+    finally:
+        signal.signal(signal.SIGUSR1, original_handler)
+
+
 async def test_task_group_cancellation_open() -> None:
     async def signal_handler() -> None:
         with open_signal_receiver(signal.SIGUSR1) as sigiter:
