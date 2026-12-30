@@ -1,0 +1,2 @@
+Changed :meth:`~anyio.streams.buffered.BufferedByteReceiveStream.receive_exactly` to
+avoid copying an incoming chunk that already fills the entire request

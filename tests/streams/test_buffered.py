@@ -47,6 +47,15 @@ async def test_receive_exactly() -> None:
     receive_stream.close()
 
 
+async def test_receive_exactly_reuses_matching_chunk() -> None:
+    send_stream, receive_stream = create_memory_object_stream[bytes](1)
+    with send_stream, receive_stream:
+        stream = BufferedByteReceiveStream(receive_stream)
+        chunk = b"frame"
+        send_stream.send_nowait(chunk)
+        assert await stream.receive_exactly(len(chunk)) is chunk
+
+
 async def test_receive_exactly_incomplete() -> None:
     send_stream, receive_stream = create_memory_object_stream[bytes](1)
     buffered_stream = BufferedByteReceiveStream(receive_stream)
