@@ -61,6 +61,76 @@ class TestTLSStream:
         server_sock.close()
         assert response == b"olleh"
 
+    async def _connect(
+        self,
+        server_context: ssl.SSLContext,
+        client_context: ssl.SSLContext,
+        session: ssl.SSLSession | None = None,
+    ) -> tuple[ssl.SSLSession, bool]:
+        server_send, server_receive = create_memory_object_stream[bytes](1)
+        client_send, client_receive = create_memory_object_stream[bytes](1)
+        client_stream = StapledObjectStream(client_send, server_receive)
+        server_stream = StapledObjectStream(server_send, client_receive)
+
+        async def serve() -> None:
+            async with await TLSStream.wrap(
+                server_stream, server_side=True, ssl_context=server_context
+            ) as wrapper:
+                await wrapper.send(b"hello")
+
+        resumed_session: ssl.SSLSession | None = None
+        session_reused = False
+        async with create_task_group() as tg:
+            tg.start_soon(serve)
+            async with await TLSStream.wrap(
+                client_stream,
+                hostname="localhost",
+                ssl_context=client_context,
+                session=session,
+            ) as wrapper:
+                # Read application data to process TLS 1.3 session tickets.
+                await wrapper.receive()
+                ssl_object = wrapper.extra(TLSAttribute.ssl_object)
+                resumed_session = ssl_object.session
+                session_reused = ssl_object.session_reused
+
+        assert resumed_session is not None
+        return resumed_session, session_reused
+
+    @pytest.mark.parametrize("custom_context", [False, True])
+    async def test_session_resumption(
+        self,
+        server_context: ssl.SSLContext,
+        client_context: ssl.SSLContext,
+        ca: CA,
+        custom_context: bool,
+    ) -> None:
+        if custom_context:
+
+            class CustomSSLContext(ssl.SSLContext):
+                pass
+
+            client_context = CustomSSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ca.configure_trust(client_context)
+
+        session, first_reused = await self._connect(server_context, client_context)
+        assert not first_reused
+        _, second_reused = await self._connect(server_context, client_context, session)
+        assert second_reused is True
+
+    async def test_server_side_session(
+        self, server_context: ssl.SSLContext, client_context: ssl.SSLContext
+    ) -> None:
+        session, _ = await self._connect(server_context, client_context)
+        async with StapledObjectStream(*create_memory_object_stream[bytes]()) as stream:
+            with pytest.raises(ValueError):
+                await TLSStream.wrap(
+                    stream,
+                    server_side=True,
+                    ssl_context=server_context,
+                    session=session,
+                )
+
     async def test_cancelled_send_breaks_stream(
         self, server_context: ssl.SSLContext, client_context: ssl.SSLContext
     ) -> None:

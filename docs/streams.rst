@@ -153,6 +153,16 @@ involves the following steps:
 * Checking the peer certificate(s) against trusted CA certificates
 * Checking that the peer host name matches the certificate
 
+To resume a TLS session on the client side, save
+``stream.extra(TLSAttribute.ssl_object).session``. With TLS 1.3, read data from the
+server first so that the client processes any post-handshake session tickets. Pass
+the saved session as ``session`` to a subsequent call to
+:meth:`~.streams.tls.TLSStream.wrap` using the same :class:`ssl.SSLContext`.
+
+.. warning::
+    Only reuse a session for the same target hostname and :class:`ssl.SSLContext`.
+    A resumed TLS handshake may skip certificate and hostname verification.
+
 Obtaining a server certificate
 ******************************
 
