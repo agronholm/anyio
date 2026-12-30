@@ -79,6 +79,7 @@ from anyio import (
     wait_writable,
     wrap_file,
 )
+from anyio._core._asyncio_selector_thread import get_selector
 from anyio._core._eventloop import get_async_backend
 from anyio.abc import (
     AnyByteStream,
@@ -3595,6 +3596,15 @@ async def test_wait_socket(event: str, socket_type: str) -> None:
             with fail_after(3):
                 await wait(sock_or_fd)
                 assert conn.recv(1024) == b"Hello, world"
+
+
+def test_selector_thread_not_traced() -> None:
+    """
+    Test that debugpy won't suspend the selector thread when it hits a breakpoint.
+    """
+    get_selector()
+    thread = next(t for t in threading.enumerate() if t.name == "AnyIO socket selector")
+    assert getattr(thread, "pydev_do_not_trace", False)
 
 
 async def test_deprecated_wait_socket(anyio_backend_name: str) -> None:

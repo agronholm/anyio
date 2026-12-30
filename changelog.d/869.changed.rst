@@ -1,0 +1,2 @@
+Changed the asyncio socket selector thread (used with ``ProactorEventLoop``) to keep
+running when debugpy stops the program on a breakpoint
