@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import FileIO
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -90,6 +91,14 @@ class TestFileReadStream:
 
             file = stream.extra(FileStreamAttribute.file)
             assert file.fileno() == fileno
+
+    async def test_extra_path_for_file_opened_by_descriptor(
+        self, file_path: Path
+    ) -> None:
+        with file_path.open("rb") as source:
+            file = FileIO(source.fileno(), "rb", closefd=False)
+            async with FileReadStream(file) as stream:
+                assert stream.extra(FileStreamAttribute.path, None) is None
 
 
 class TestFileWriteStream:
