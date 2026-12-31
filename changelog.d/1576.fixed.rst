@@ -1,0 +1,2 @@
+Fixed memory object streams losing items when asyncio cancelled a waiting receiver
+after delivery but before it resumed

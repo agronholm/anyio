@@ -65,6 +65,41 @@ class _MemoryObjectStreamState(Generic[T_Item]):
         init=False, default_factory=OrderedDict
     )
 
+    handoffs: dict[_MemoryObjectItemReceiver[T_Item], None] = field(
+        init=False, default_factory=dict
+    )
+    unclaimed: deque[T_Item] = field(init=False, default_factory=deque)
+
+    def deliver(self, item: T_Item) -> bool:
+        while self.waiting_receivers:
+            receive_event, receiver = self.waiting_receivers.popitem(last=False)
+            if not receiver.task_info.has_pending_cancellation():
+                receiver.item = item
+                self.handoffs[receiver] = None
+                receive_event.set()
+                return True
+
+        return False
+
+    def recover(self, receiver: _MemoryObjectItemReceiver[T_Item]) -> None:
+        # Move later handoffs forward one receiver so that only the newest
+        # item needs to be returned, regardless of cancellation order.
+        item = receiver.item
+        pending = iter(self.handoffs)
+        for other in pending:
+            if other is receiver:
+                break
+
+        for other in pending:
+            other.item, item = item, other.item
+
+        if not self.deliver(item):
+            if len(self.buffer) < self.max_buffer_size:
+                self.buffer.appendleft(item)
+            else:
+                # Even a rendezvous stream can have successful sends in flight.
+                self.unclaimed.appendleft(item)
+
     def statistics(self) -> MemoryObjectStreamStatistics:
         return MemoryObjectStreamStatistics(
             len(self.buffer),
@@ -100,6 +135,9 @@ class MemoryObjectReceiveStream(ObjectReceiveStream[T_co], Generic[T_co]):
         if self._closed:
             raise ClosedResourceError
 
+        if self._state.unclaimed:
+            return self._state.unclaimed.popleft()
+
         if self._state.waiting_senders:
             # Get the item from the next sender
             send_event, item = self._state.waiting_senders.popitem(last=False)
@@ -129,7 +167,13 @@ class MemoryObjectReceiveStream(ObjectReceiveStream[T_co], Generic[T_co]):
 
             try:
                 await receive_event.wait()
+            except BaseException:
+                if receiver in self._state.handoffs:
+                    self._state.recover(receiver)
+
+                raise
             finally:
+                self._state.handoffs.pop(receiver, None)
                 self._state.waiting_receivers.pop(receive_event, None)
                 if self._waiters is not None:
                     self._waiters.remove(receive_event)
@@ -238,12 +282,8 @@ class MemoryObjectSendStream(ObjectSendStream[T_contra], Generic[T_contra]):
         if not self._state.open_receive_channels:
             raise BrokenResourceError
 
-        while self._state.waiting_receivers:
-            receive_event, receiver = self._state.waiting_receivers.popitem(last=False)
-            if not receiver.task_info.has_pending_cancellation():
-                receiver.item = item
-                receive_event.set()
-                return
+        if self._state.deliver(item):
+            return
 
         if len(self._state.buffer) < self._state.max_buffer_size:
             self._state.buffer.append(item)

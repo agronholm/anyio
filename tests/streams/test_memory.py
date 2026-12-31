@@ -531,6 +531,28 @@ async def test_send_to_natively_cancelled_receiver() -> None:
         assert receive.receive_nowait() == "hello"
 
 
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
+@pytest.mark.parametrize("items", [("hello",), ("hello", "world")])
+async def test_native_cancellation_after_handoff(items: tuple[str, ...]) -> None:
+    from asyncio import CancelledError, create_task
+
+    send, receive = create_memory_object_stream[str](1)
+    with send, receive:
+        tasks = [create_task(receive.receive()) for _ in items]
+        await wait_all_tasks_blocked()
+        for item in items:
+            send.send_nowait(item)
+
+        for task in tasks:
+            task.cancel()
+
+        for task in tasks:
+            with pytest.raises(CancelledError):
+                await task
+
+        assert tuple(receive.receive_nowait() for _ in items) == items
+
+
 async def test_memory_object_item_receiver_repr() -> None:
     """
     Test the repr of `MemoryObjectItemReceiver`.
