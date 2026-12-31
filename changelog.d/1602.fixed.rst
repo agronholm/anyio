@@ -1,0 +1,1 @@
+Fixed ``FileReadStream.extra(FileStreamAttribute.path, None)`` raising ``TypeError`` for files opened by file descriptor
