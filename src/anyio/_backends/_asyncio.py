@@ -987,7 +987,7 @@ class WorkerThread(Thread):
                 raise
         finally:
             # Prevent reference cycles
-            del item, future, exception
+            del item, future, exception, result, context, func, args
 
     def run(self) -> None:
         try:

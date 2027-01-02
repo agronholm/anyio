@@ -839,6 +839,28 @@ async def test_run_sync_worker_exception_cyclic_references(
 
 @skipif_pypy_mark
 @pytest.mark.parametrize("anyio_backend", asyncio_params)
+async def test_run_sync_worker_returned_exception_cyclic_references(
+    asyncio_worker_pool: Any,
+) -> None:
+    def catch_error() -> ValueError:
+        try:
+            raise ValueError("foo")
+        except ValueError as e:
+            return e
+
+    exc = await to_thread.run_sync(catch_error)
+
+    # The worker thread may still hold references to the exception at this point
+    for worker in asyncio_worker_pool.workers:
+        worker.queue.join()
+
+    await checkpoint()
+    assert isinstance(exc, ValueError)
+    assert gc.get_referrers(exc) == no_other_refs()
+
+
+@skipif_pypy_mark
+@pytest.mark.parametrize("anyio_backend", asyncio_params)
 def test_asyncio_worker_pool_does_not_retain_closed_loops(
     asyncio_worker_pool: Any, anyio_backend_options: dict[str, Any]
 ) -> None:
