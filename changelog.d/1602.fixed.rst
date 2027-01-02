@@ -1,0 +1,1 @@
+Fixed ``FileReadStream`` and ``FileWriteStream`` raising ``TypeError`` when the ``path`` extra attribute was queried for a file opened by its file descriptor
