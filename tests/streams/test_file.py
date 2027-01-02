@@ -41,6 +41,14 @@ class TestFileReadStream:
             async with FileReadStream(file) as stream:
                 await self._run_filestream_test(stream)
 
+    async def test_path_attribute_absent_for_file_opened_by_descriptor(
+        self, file_path: Path
+    ) -> None:
+        with file_path.open("rb") as source:
+            with open(source.fileno(), "rb", closefd=False) as file:
+                stream = FileReadStream(file)
+                assert stream.extra(FileStreamAttribute.path, None) is None
+
     async def test_read_after_close(self, file_path: Path) -> None:
         async with await FileReadStream.from_path(file_path) as stream:
             pass
